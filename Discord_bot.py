@@ -1092,7 +1092,7 @@ async def on_ready():
     print("Registered slash commands:")
     commands = await client.tree.fetch_commands()
     for cmd in commands:
-        print(f"- /{cmd.name}: {cmd.description}")
+        print(f"- </{cmd.name}:{cmd.id}>: {cmd.description}")
     print("These were all of the registered slash commands.")
 
     thread = await client.fetch_channel(REPORT_STATUS_CHANNEL_ID)
