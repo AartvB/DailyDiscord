@@ -119,6 +119,7 @@ def setup_database():
         cursor.execute('CREATE TABLE IF NOT EXISTS subscriptions (userid INTEGER, seriesname TEXT, platform TEXT, PRIMARY KEY (userid, seriesname, platform))')
         cursor.execute('CREATE TABLE IF NOT EXISTS counts (userid INTEGER, count INTEGER, PRIMARY KEY (count))')
         cursor.execute('CREATE TABLE IF NOT EXISTS count_leaderboard (commentid INTEGER PRIMARY KEY)')
+        cursor.execute('CREATE TABLE IF NOT EXISTS mention_settings (userid INTEGER PRIMARY KEY, mention_enabled INTEGER)')
         conn.commit()
         if (cursor.execute('SELECT COUNT(*) FROM currentmatch').fetchone()[0] == 0):
             cursor.execute('INSERT INTO currentmatch (matchname) VALUES (?)', ('Test',))
@@ -807,6 +808,21 @@ class MyClient(discord.Client):
             except Exception as e:
                 print(f"Error in detectad: {e}")
                 await interaction.response.send_message(f"An error occurred while processing the advertisement: {e}.", ephemeral=True)
+
+        @self.tree.command(name="mentionsettings", description="Set your mention settings for bot games")
+        @discord.app_commands.describe(mention="Participate in bot game mentions or not")
+        async def mentionsettings(interaction: discord.Interaction, mention: bool):
+            try:
+                with sqlite3.connect("DailyGamesPosts.db") as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("INSERT OR REPLACE INTO mention_settings (userid, mention_enabled) VALUES (?, ?)", (interaction.user.id, int(mention)))
+                    conn.commit()
+                await interaction.response.send_message(f"Your mention settings have been updated to {'participate' if mention else 'not participate'} in bot game mentions.", ephemeral=True)
+                thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
+                await thread.send(f"<@{interaction.user.id}> updated their mention settings to {'participate' if mention else 'not participate'} in bot game mentions.")
+            except Exception as e:
+                print(f"Error in mentionsettings: {e}")
+                await interaction.response.send_message(f"An error occurred while updating your mention settings: {e}.", ephemeral=True)
 
 async def background_task(client):
     await client.wait_until_ready()
