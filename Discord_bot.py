@@ -120,6 +120,7 @@ def setup_database():
         cursor.execute('CREATE TABLE IF NOT EXISTS counts (userid INTEGER, count INTEGER, PRIMARY KEY (count))')
         cursor.execute('CREATE TABLE IF NOT EXISTS count_leaderboard (commentid INTEGER PRIMARY KEY)')
         cursor.execute('CREATE TABLE IF NOT EXISTS mention_settings (userid INTEGER PRIMARY KEY, mention_enabled INTEGER)')
+        cursor.execute('CREATE TABLE IF NOT EXISTS secret_santa (userid INTEGER PRIMARY KEY, secret_santa_id INTEGER)')
         conn.commit()
         if (cursor.execute('SELECT COUNT(*) FROM currentmatch').fetchone()[0] == 0):
             cursor.execute('INSERT INTO currentmatch (matchname) VALUES (?)', ('Test',))
@@ -823,6 +824,22 @@ class MyClient(discord.Client):
             except Exception as e:
                 print(f"Error in mentionsettings: {e}")
                 await interaction.response.send_message(f"An error occurred while updating your mention settings: {e}.", ephemeral=True)
+
+        @self.tree.command(name="getsecretsanta", description="Who is your secret santa?")
+        async def getsecretsanta(interaction: discord.Interaction):
+            try:
+                with sqlite3.connect("DailyGamesPosts.db") as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT secret_santa_id FROM secret_santa WHERE userid = ?", (interaction.user.id,))
+                    result = cursor.fetchone()
+                    if result:
+                        secret_santa_id = result[0]
+                        await interaction.response.send_message(f"Your secret santa is <@{secret_santa_id}>.", ephemeral=True)
+                    else:
+                        await interaction.response.send_message("You do not have a secret santa assigned.", ephemeral=True)
+            except Exception as e:
+                print(f"Error in getsecretsanta: {e}")
+                await interaction.response.send_message(f"An error occurred while fetching your secret santa: {e}.", ephemeral=True)
 
 async def background_task(client):
     await client.wait_until_ready()
