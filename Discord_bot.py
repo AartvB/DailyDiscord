@@ -852,7 +852,7 @@ class MyClient(discord.Client):
                 while len(text) > 2000:
                     split_index_space = text.rfind(' ', 0, 2000)
                     split_index_newline = text.rfind('\n', 0, 2000)
-                    split_index = split_index_space if split_index_space - 200 > split_index_newline else split_index_newline
+                    split_index = split_index_space if split_index_space - 400 > split_index_newline else split_index_newline
                     if split_index == -1:
                         split_index = 2000
                     chunks.append(text[:split_index])
