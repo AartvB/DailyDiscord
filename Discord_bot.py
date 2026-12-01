@@ -841,6 +841,30 @@ class MyClient(discord.Client):
                 print(f"Error in getsecretsanta: {e}")
                 await interaction.response.send_message(f"An error occurred while fetching your secret santa: {e}.", ephemeral=True)
 
+        @self.tree.command(name="splittext", description="Increase the Discord character limit by up to 300%!")
+        @discord.app_commands.describe(text="The text to split")
+        async def splittext(interaction: discord.Interaction, text: str):
+            text = f"<@{interaction.user.id}> says: {text}"
+            if len(text) <= 2000:
+                await interaction.response.send_message(text)
+            else:
+                chunks = []
+                while len(text) > 2000:
+                    split_index_space = text.rfind(' ', 0, 2000)
+                    split_index_newline = text.rfind('\n', 0, 2000)
+                    split_index = split_index_space if split_index_space - 200 > split_index_newline else split_index_newline
+                    if split_index == -1:
+                        split_index = 2000
+                    chunks.append(text[:split_index])
+                    text = text[split_index:].lstrip()
+                if text:
+                    chunks.append(text)
+                for i, chunk in enumerate(chunks, start=1):
+                    if i == 1:
+                        await interaction.response.send_message(chunk)
+                    else:
+                        await interaction.channel.send(chunk)
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
