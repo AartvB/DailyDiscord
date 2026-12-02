@@ -41,6 +41,7 @@ REPORT_ACTIONS_CHANNEL_ID = os.getenv('REPORT_ACTIONS_CHANNEL_ID')
 REPORT_STATUS_CHANNEL_ID = os.getenv('REPORT_STATUS_CHANNEL_ID')
 ADVERTISEMENT_CHANNEL_ID = os.getenv('ADVERTISEMENT_CHANNEL_ID')
 COUNT_CHANNEL_ID = int(os.getenv('COUNT_CHANNEL_ID'))
+DAILY_XKCD_CHANNEL_ID = int(os.getenv('DAILY_XKCD_CHANNEL_ID'))
 HUMAN_OVERLORD_ROLE_ID = int(os.getenv('HUMAN_OVERLORD_ROLE_ID'))
 BOTBOUWER_ROLE_ID = int(os.getenv('BOTBOUWER_ROLE_ID'))
 DAILY_GAMES_ID = int(os.getenv('DAILY_GAMES_ID'))
@@ -121,6 +122,7 @@ def setup_database():
         cursor.execute('CREATE TABLE IF NOT EXISTS count_leaderboard (commentid INTEGER PRIMARY KEY)')
         cursor.execute('CREATE TABLE IF NOT EXISTS mention_settings (userid INTEGER PRIMARY KEY, mention_enabled INTEGER)')
         cursor.execute('CREATE TABLE IF NOT EXISTS secret_santa (userid INTEGER PRIMARY KEY, secret_santa_id INTEGER)')
+        cursor.execute('CREATE TABLE IF NOT EXISTS latest_xkcd (comic_number INTEGER PRIMARY KEY)')
         conn.commit()
         if (cursor.execute('SELECT COUNT(*) FROM currentmatch').fetchone()[0] == 0):
             cursor.execute('INSERT INTO currentmatch (matchname) VALUES (?)', ('Test',))
@@ -192,6 +194,7 @@ class MyClient(discord.Client):
         self.rugby_message_task = self.loop.create_task(send_rugby_message(self))
         self.date_task = self.loop.create_task(send_daily_date_message(self))
         self.rugby_schedule_task = self.loop.create_task(schedule_rugby_matches(self))
+        self.xkcd_task = self.loop.create_task(send_latest_xkcd(self))
         self.memory_check = self.loop.create_task(check_memory_status(self))
         self.tree = discord.app_commands.CommandTree(self)
 
@@ -1126,6 +1129,35 @@ async def send_daily_date_message(client):
             print(f"Error sending daily date message: {e}")
         await asyncio.sleep(60)
 
+async def send_latest_xkcd(client):
+    await client.wait_until_ready()
+    while not client.is_closed():
+        try:
+            global restarting
+            if not restarting:
+                with sqlite3.connect("DailyGamesPosts.db") as conn:
+                    cursor = conn.cursor()
+                    latest_posted_comic = cursor.execute("SELECT comic_number FROM latest_xkcd").fetchone()
+                    latest_posted_comic_number = latest_posted_comic[0] if latest_posted_comic else 0
+                    response = await asyncio.to_thread(requests.get, "https://xkcd.com/info.0.json")
+                    response.raise_for_status()
+                    latest_comic_data = response.json()
+                    latest_comic_number = latest_comic_data['num']
+                    if latest_comic_number > latest_posted_comic_number:
+                        channel = client.get_channel(DAILY_XKCD_CHANNEL_ID)
+                        comic_title = latest_comic_data['title']
+                        comic_img_url = latest_comic_data['img']
+
+                        embed = discord.Embed(title=comic_title, color=discord.Color.blue(), description=f"A new XKCD comic has been published!")
+                        embed.set_image(url=comic_img_url)
+                        await channel.send(embed=embed)
+
+                        cursor.execute("INSERT OR REPLACE INTO latest_xkcd (comic_number) VALUES (?)", (latest_comic_number,))
+                        conn.commit()
+        except Exception as e:
+            print(f"Error sending latest xkcd comic: {e}")
+        await asyncio.sleep(60)
+        
 intents = discord.Intents.default()
 intents.message_content = True
 client = MyClient(intents=intents)
