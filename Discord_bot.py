@@ -868,6 +868,24 @@ class MyClient(discord.Client):
                     else:
                         await interaction.channel.send(chunk)
 
+        @self.tree.command(name="rocket", description="When is the next rocket launch?")
+        async def rocket(interaction: discord.Interaction):
+            await interaction.response.defer()  # Defer the response to give more time for processing
+            try:
+                response = requests.get("https://fdo.rocketlaunch.live/json/launches/next/")
+                response.raise_for_status()  # Raise an error for bad responses
+                data = response.json()['result'][0]
+                timestamp = data['sort_date']
+                code = data['name']
+                organisation = data['provider']['name']
+                rocket_name = data['vehicle']['name']
+                takeoff_location = f"{data['pad']['location']['name']} in {data['pad']['location']['statename']}, {data['pad']['location']['country']}"
+                weather = data['weather_summary'].strip().replace('\n', ', ')
+                description = f"**Next Rocket Launch:** A {organisation} {rocket_name} rocket will launch the {code} mission on <t:{timestamp}:F> (<t:{timestamp}:R>) from {takeoff_location}. Weather conditions at the launch site are expected to be: {weather}."
+                await interaction.followup.send(description)
+            except requests.RequestException as e:
+                await interaction.followup.send(f"Error fetching rocket launch data: {e}")
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
