@@ -1137,7 +1137,7 @@ async def send_latest_xkcd(client):
             if not restarting:
                 with sqlite3.connect("DailyGamesPosts.db") as conn:
                     cursor = conn.cursor()
-                    latest_posted_comic = cursor.execute("SELECT comic_number FROM latest_xkcd").fetchone()
+                    latest_posted_comic = cursor.execute("SELECT MAX(comic_number) FROM latest_xkcd").fetchone()
                     latest_posted_comic_number = latest_posted_comic[0] if latest_posted_comic else 0
                     response = await asyncio.to_thread(requests.get, "https://xkcd.com/info.0.json")
                     response.raise_for_status()
