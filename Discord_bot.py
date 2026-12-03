@@ -1154,6 +1154,9 @@ async def send_latest_xkcd(client):
 
                         cursor.execute("INSERT OR REPLACE INTO latest_xkcd (comic_number) VALUES (?)", (latest_comic_number,))
                         conn.commit()
+                        thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
+                        await thread.send(f"The latest posted XKCD comic was {latest_posted_comic_number}. I found a new one, which is comic number {latest_comic_number}. I have posted it.")
+
         except Exception as e:
             print(f"Error sending latest xkcd comic: {e}")
         await asyncio.sleep(60)
