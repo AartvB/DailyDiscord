@@ -886,6 +886,31 @@ class MyClient(discord.Client):
             except requests.RequestException as e:
                 await interaction.followup.send(f"Error fetching rocket launch data: {e}")
 
+        @self.tree.command(name="roll", description="Roll dice")
+        @discord.app_commands.describe(sides="The number of sides on the dice")
+        @discord.app_commands.describe(number_of_dice="The number of dice to roll")
+        async def roll(interaction: discord.Interaction, sides: int = 6, number_of_dice: int = 1):
+            try:
+                if sides < 1:
+                    await interaction.response.send_message("The number of sides must be at least 1.", ephemeral=True)
+                    return
+                if number_of_dice < 1:
+                    await interaction.response.send_message("The number of dice must be at least 1.", ephemeral=True)
+                    return
+                if number_of_dice > 20:
+                    await interaction.response.send_message("You can roll a maximum of 20 dice at once.", ephemeral=True)
+                    return
+                results = [random.randint(1, sides) for _ in range(number_of_dice)]
+                if number_of_dice == 1:
+                    result = results[0]
+                    await interaction.response.send_message(f"You rolled a {result} on a {sides}-sided dice.")
+                else:
+                    results_str = ', '.join(str(r) for r in results)
+                    await interaction.response.send_message(f"You rolled {number_of_dice} dice with {sides} sides: {results_str}. Total: {sum(results)}")
+            except Exception as e:
+                print(f"Error in roll command: {e}")
+                await interaction.response.send_message(f"An error occurred while rolling the dice: {e}.", ephemeral=True)
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
