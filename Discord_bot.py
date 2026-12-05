@@ -22,6 +22,7 @@ import json
 from PIL import Image, ImageDraw, ImageFont
 
 restarting = False
+counter_commanders = {}
 process = psutil.Process(os.getpid())
 tracemalloc.start()
 global old_snapshot
@@ -910,6 +911,94 @@ class MyClient(discord.Client):
             except Exception as e:
                 print(f"Error in roll command: {e}")
                 await interaction.response.send_message(f"An error occurred while rolling the dice: {e}.", ephemeral=True)
+
+        @self.tree.command(name="countmessages", description="Count the messages/reactions/substring occurrences in the server/channel before calling this command")
+        @discord.app_commands.describe(channel="The channel to count in")
+        @discord.app_commands.describe(type="What do you want to count?")
+        @discord.app_commands.describe(user="The user to filter by")
+        @discord.app_commands.describe(keyword="The substring/reaction to search for")
+        @discord.app_commands.choices(type=[
+            discord.app_commands.Choice(name="Messages", value="Messages"),
+            discord.app_commands.Choice(name="Reactions", value="Reactions"),
+            discord.app_commands.Choice(name="Substring", value="Substring")
+        ])
+        async def countmessages(interaction: discord.Interaction, channel: discord.TextChannel | discord.Thread | discord.VoiceChannel = None, user: discord.User = None, type: str = "Messages", keyword: str = None):
+            if type == "Messages" and keyword:
+                await interaction.response.send_message(f"Keyword is not applicable when counting messages. Please leave the keyword field empty.", ephemeral=True)
+                return
+            if (type == "Substring") and not keyword:
+                await interaction.response.send_message(f"Keyword is required when counting substrings. Please provide a keyword.", ephemeral=True)
+                return
+            global counter_commanders
+            if counter_commanders.get(interaction.user.id, 0) == 2:
+                await interaction.response.send_message(f"You are already running 2 /countmessages commands. Please wait for one of them to finish before starting a new one.", ephemeral=True)
+                return
+            counter_commanders[interaction.user.id] = counter_commanders.get(interaction.user.id, 0) + 1
+            if channel:
+                channels = [channel]
+            else:
+                channels = [c for c in interaction.guild.channels if isinstance(c, (discord.TextChannel, discord.VoiceChannel))]
+                channels.extend([c for c in interaction.guild.threads])
+            
+            total = 0
+            total_checked = 0
+            channel_str = channel.mention if len(channels) == 1 else "the whole server"
+            by_str = f" by {user.mention}" if user else ""
+            type_str = type.lower()
+            if type_str == 'reactions':
+                type_str += ' to messages'
+                if keyword:
+                    type_str = f"'{keyword}' " + type_str
+            elif type_str == 'substring':
+                type_str = f"appearances of '{keyword}'"
+            await interaction.response.send_message(f"Counting {type_str} in {channel_str}{by_str}.", ephemeral=True)
+            progress_message = await interaction.channel.send(f"<@{interaction.user.id}> is counting {type_str} in {channel_str}{by_str}...")
+            try:
+                for channel in channels:
+                    if not channel.permissions_for(interaction.guild.me).read_message_history:
+                        continue
+                    channel_str = channel.mention if len(channels) == 1 else f"the whole server (currently counting {channel.mention})"
+                    await progress_message.edit(content=f"<@{interaction.user.id}> is counting {type_str} in {channel_str}{by_str}: ⏳ Counted **{total:,}** {type_str} so far...")
+                    async for message in channel.history(limit=None):
+                        if message.created_at >= interaction.created_at or message.id == progress_message.id:
+                            continue
+                        total_checked += 1
+                        if total_checked % 500 == 0:
+                            await progress_message.edit(content=f"<@{interaction.user.id}> is counting {type_str} in {channel_str}{by_str}: ⏳ Counted **{total:,}** {type_str} so far...")
+                            if restarting:
+                                await progress_message.edit(content=f"<@{interaction.user.id}> is counting {type_str} in {channel_str}{by_str}: ⚠️ Bot is restarting, stopping the count at **{total:,}** {type_str}. Please try again after the bot has restarted.")
+                                return
+                        if type.lower() == "messages":
+                            if user:
+                                if message.author == user:
+                                    total += 1
+                            else:
+                                total += 1
+                        elif type.lower() == "substring":
+                            if user:
+                                if message.author == user:
+                                    total += message.content.lower().count(keyword.lower())
+                            else:
+                                total += message.content.lower().count(keyword.lower())
+                        elif type.lower() == "reactions":
+                            if user:
+                                for reaction in message.reactions:
+                                    async for reactor in reaction.users():
+                                        if reactor == user and (keyword is None or str(reaction.emoji) == keyword):
+                                            total += 1
+                            else:
+                                for reaction in message.reactions:
+                                    if keyword is None or str(reaction.emoji) == keyword:
+                                        total += reaction.count
+
+                channel_str = channel.mention if len(channels) == 1 else "The whole server"
+                await progress_message.edit(content=f"<@{interaction.user.id}> was counting {type_str} in {channel_str}{by_str}: **{total:,}** {type_str} found.",)
+                counter_commanders[interaction.user.id] -= 1
+            except Exception as e:
+                print(f"Error in countmessages: {e}")
+                await progress_message.edit(content=f"An error occurred while counting {type_str} in {channel_str}{by_str}: {e}.",)
+                counter_commanders[interaction.user.id] -= 1
+                return
 
 async def background_task(client):
     await client.wait_until_ready()
