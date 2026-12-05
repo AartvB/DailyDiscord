@@ -1234,31 +1234,8 @@ async def on_ready():
     await thread.send(f"Bot has (re)started successfully.")
 
     print('Guilds the bot is in:')
-    channel_id = 0
     for guild in client.guilds:
         client.tree.clear_commands(guild=guild)  # Clear global commands
         await client.tree.sync(guild=guild)  # Sync to clear guild-specific commands
         print(f"- {guild.name} (ID: {guild.id})")
-        '''
-        print(f"Channels in {guild.name}:")
-        if guild.id not in [666183635556368384, 1292147569908125816, 666182291512623115]:
-            print(f"Channels in {guild.name}:")
-            for channel in guild.channels:
-                print(f"  - {channel.name} (ID: {channel.id})")
-                if isinstance(channel, discord.TextChannel):
-                    channel_id += 1
-                    messages = []
-                    # check if channel is a text channel and fetch the last 1000 messages
-                    try: 
-                        async for message in channel.history(limit=1000):
-                            messages.append(message)
-
-                        # write them to a text file
-                        with open(f"{channel_id}_messages.txt", "w", encoding="utf-8") as f:
-                            f.write(f"Messages from channel: {channel.name} (ID: {channel.id})\n")
-                            for message in reversed(messages):
-                                f.write(f"{message.created_at} - {message.author}: {message.content}\n")
-                    except:
-                        pass
-        '''
 client.run(TOKEN)
