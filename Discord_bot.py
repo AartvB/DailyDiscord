@@ -1000,6 +1000,12 @@ class MyClient(discord.Client):
                 counter_commanders[interaction.user.id] -= 1
                 return
 
+        @self.tree.command(name="amionline", description="Am I online?")
+        async def amionline(interaction: discord.Interaction):
+            await interaction.response.send_message(f"Yes {interaction.user.mention}, you are online!", ephemeral=True)
+            report_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
+            await report_thread.send(f"<@{interaction.user.id}> checked if they are online.")
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
