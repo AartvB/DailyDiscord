@@ -750,7 +750,7 @@ class MyClient(discord.Client):
         @self.tree.command(name="restart", description="Restart the bot")
         @discord.app_commands.checks.has_role(BOTBOUWER_ROLE_ID)
         async def restart(interaction: discord.Interaction):
-            await interaction.response.send_message("Restarting the bot in 20 seconds.", ephemeral=True)
+            await interaction.response.send_message("Restarting the bot in 5 seconds.", ephemeral=True)
             await graceful_restart(client)
             await client.close()
 
@@ -1134,7 +1134,9 @@ async def graceful_restart(client):
     await thread.send("Restart requested. The bot will restart in 20 seconds.")
 
     # Wait for running commands
-    await asyncio.sleep(20)
+    await asyncio.sleep(5)
+    global counter_commanders
+    counter_commanders = {}
     await client.reddit.close()
     await client.close()
 
