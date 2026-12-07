@@ -49,6 +49,58 @@ DAILY_GAMES_ID = int(os.getenv('DAILY_GAMES_ID'))
 DAILYGAMES_BOT_ID = int(os.getenv('DAILYGAMES_BOT_ID'))
 ICAL_URL = os.getenv('ICAL_URL')
 
+# Helpers for /rocket's wind speed
+def get_beaufort_wind_scale(wind_speed_kmh):
+    if wind_speed_kmh < 2:
+        return 0
+    elif wind_speed_kmh <= 5:
+        return 1
+    elif wind_speed_kmh <= 11:
+        return 2
+    elif wind_speed_kmh <= 19:
+        return 3
+    elif wind_speed_kmh <= 28:
+        return 4
+    elif wind_speed_kmh <= 38:
+        return 5
+    elif wind_speed_kmh <= 49:
+        return 6
+    elif wind_speed_kmh <= 61:
+        return 7
+    elif wind_speed_kmh <= 74:
+        return 8
+    elif wind_speed_kmh <= 88:
+        return 9
+    elif wind_speed_kmh <= 102:
+        return 10
+    elif wind_speed_kmh <= 117:
+        return 11
+    else:
+        return 12
+
+
+def get_beaufort_description(scale):
+    descriptions = {
+        0: "Calm",
+        1: "Light air",
+        2: "Light breeze",
+        3: "Gentle breeze",
+        4: "Moderate breeze",
+        5: "Fresh breeze",
+        6: "Strong breeze",
+        7: "Moderate gale",
+        8: "Gale",
+        9: "Severe gale",
+        10: "Storm",
+        11: "Violent storm",
+        12: "Hurricane force",
+    }
+
+    if scale not in descriptions:
+        raise ValueError(f"Invalid Beaufort scale: {scale}")
+
+    return descriptions[scale]
+
 # Autocomplete helpers
 async def autocomplete_subscribe_rugby_matches(interaction: discord.Interaction, current: str):
     user_id = interaction.user.id
@@ -889,7 +941,10 @@ class MyClient(discord.Client):
                 condition = str(data['weather_condition'])
                 wind_speed_mph = float(data['weather_wind_mph'])
                 wind_speed_kmh = wind_speed_mph * 1.609344
-                weather_summary = f"{condition}, Temp: {temperatureF:.1f} ºF/{temperatureC:.1f} ºC, Wind: {wind_speed_mph:.1f} mph/{wind_speed_kmh:.1f} kmh"
+                wind_speed_scale = get_beaufort_wind_scale(wind_speed_kmh)
+                wind_speed_description = get_beaufort_description(wind_speed_scale)
+                
+                weather_summary = f"{condition}, Temp: {temperatureF:.1f} ºF/{temperatureC:.1f} ºC, Wind: {wind_speed_description} ({wind_speed_mph:.1f} mph/{wind_speed_kmh:.1f} kmh)"
                 description = f"**Next Rocket Launch:** A {organisation} {rocket_name} rocket will launch the {code} mission on <t:{timestamp}:F> (<t:{timestamp}:R>) from {takeoff_location}. Weather conditions at the launch site are expected to be: {weather_summary}."
                 await interaction.followup.send(description)
             except requests.RequestException as e:
