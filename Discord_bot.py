@@ -1012,6 +1012,25 @@ class MyClient(discord.Client):
             report_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
             await report_thread.send(f"<@{interaction.user.id}> checked if they are online.")
 
+        @self.tree.command(name="reverse", description="Reverse your text")
+        @discord.app_commands.describe(text="The text to reverse")
+        async def reverse(interaction: discord.Interaction, text: str):
+            result = []
+            last = 0
+
+            for match in re.finditer(r'<@!?[0-9]+>|<@&[0-9]+>|<#[0-9]+>|<a?:[a-zA-Z0-9_]+:[0-9]+>|<t:[0-9]+(?::[tTdDfFR])?>|@everyone|@here', text):
+                result.append(text[last:match.start()][::-1])
+                result.append(match.group(0))
+                last = match.end()
+
+            result.append(text[last:][::-1])
+            result.reverse()
+            reversed_text = ''.join(result)
+            if len(reversed_text) > 2000:
+                await interaction.response.send_message("Reversed text is too long. Please keep it under 2000 characters.", ephemeral=True)
+                return
+            await interaction.response.send_message(reversed_text)
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
