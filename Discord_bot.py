@@ -51,33 +51,8 @@ ICAL_URL = os.getenv('ICAL_URL')
 
 # Helpers for /rocket's wind speed
 def get_beaufort_wind_scale(wind_speed_kmh):
-    if wind_speed_kmh < 2:
-        return 0
-    elif wind_speed_kmh <= 5:
-        return 1
-    elif wind_speed_kmh <= 11:
-        return 2
-    elif wind_speed_kmh <= 19:
-        return 3
-    elif wind_speed_kmh <= 28:
-        return 4
-    elif wind_speed_kmh <= 38:
-        return 5
-    elif wind_speed_kmh <= 49:
-        return 6
-    elif wind_speed_kmh <= 61:
-        return 7
-    elif wind_speed_kmh <= 74:
-        return 8
-    elif wind_speed_kmh <= 88:
-        return 9
-    elif wind_speed_kmh <= 102:
-        return 10
-    elif wind_speed_kmh <= 117:
-        return 11
-    else:
-        return 12
-
+    thresholds = (2, 5, 11, 19, 28, 38, 49, 61, 74, 88, 102, 117)
+    return next((i for i, limit in enumerate(thresholds) if wind_speed_kmh <= limit),12)
 
 def get_beaufort_description(scale):
     descriptions = {
