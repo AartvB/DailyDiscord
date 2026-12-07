@@ -1182,7 +1182,7 @@ async def graceful_restart(client):
     restarting = True
     print("Restart requested.")
     thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-    await thread.send("Restart requested. The bot will restart in 20 seconds.")
+    await thread.send("Restart requested. The bot will restart in 5 seconds.")
 
     # Wait for running commands
     await asyncio.sleep(5)
