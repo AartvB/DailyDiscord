@@ -124,6 +124,7 @@ def setup_database():
         cursor.execute('CREATE TABLE IF NOT EXISTS mention_settings (userid INTEGER PRIMARY KEY, mention_enabled INTEGER)')
         cursor.execute('CREATE TABLE IF NOT EXISTS secret_santa (userid INTEGER PRIMARY KEY, secret_santa_id INTEGER)')
         cursor.execute('CREATE TABLE IF NOT EXISTS latest_xkcd (comic_number INTEGER PRIMARY KEY)')
+        cursor.execute('CREATE TABLE IF NOT EXISTS advertisement_messages (id INTEGER PRIMARY KEY, content TEXT, author_id INTEGER, timestamp DATETIME)')
         conn.commit()
         if (cursor.execute('SELECT COUNT(*) FROM currentmatch').fetchone()[0] == 0):
             cursor.execute('INSERT INTO currentmatch (matchname) VALUES (?)', ('Test',))
@@ -802,6 +803,7 @@ class MyClient(discord.Client):
                         await interaction.response.send_message("This post was already reported as an advertisement.", ephemeral=True)
                         return
                     cursor.execute("UPDATE latest_ad SET timestamp = ?", (post_time,))
+                    cursor.execute("DELETE FROM advertisements WHERE timestamp < ?", (datetime.now(UTC_TZ) - datetime.timedelta(days=4),))
                     conn.commit()
                 delta = int(post_time - latest_ad_timestamp); days, rem = divmod(delta, 24 * 60 * 60); hours, rem = divmod(rem, 60 * 60); minutes, seconds = divmod(rem, 60)
                 delta_since_post = int(time.time() - post_time); days_since_post, rem_since_post = divmod(delta_since_post, 24 * 60 * 60); hours_since_post, rem_since_post = divmod(rem_since_post, 60 * 60); minutes_since_post, seconds_since_post = divmod(rem_since_post, 60)
@@ -1335,6 +1337,17 @@ async def on_ready():
     setup_database()
     print(f'Logged in as {client.user} (ID: {client.user.id})')
 
+    ADVERTISEMENT_CHANNEL_ID = 666182291512623118
+    advertisement_channel = await client.fetch_channel(ADVERTISEMENT_CHANNEL_ID)
+    with sqlite3.connect("DailyGamesPosts.db") as conn:
+        cursor = conn.cursor()
+        async for message in advertisement_channel.history(limit=None):
+            message_stored = cursor.execute("SELECT COUNT(*) FROM advertisement_messages WHERE id = ?", (message.id,)).fetchone()[0] > 0
+            if message_stored or message.created_at < datetime.now(UTC_TZ) - timedelta(days=4):
+                break
+            await on_message(message)
+        conn.commit()
+
 #    guildid = 666182291512623115 # test Server
 #    guildid = 1292147569908125816 # DailyGames Server
 #    guild = discord.Object(id=guildid) # Test server
@@ -1360,4 +1373,70 @@ async def on_ready():
         client.tree.clear_commands(guild=guild)  # Clear global commands
         await client.tree.sync(guild=guild)  # Sync to clear guild-specific commands
         print(f"- {guild.name} (ID: {guild.id})")
+
+@client.event
+async def on_message(message):
+    if message.channel.id == int(ADVERTISEMENT_CHANNEL_ID):
+        with sqlite3.connect("DailyGamesPosts.db") as conn:
+            cursor = conn.cursor()
+            if message.author.id != client.user.id:
+                cursor.execute("INSERT OR IGNORE INTO advertisement_messages (id, author_id, content, timestamp) VALUES (?, ?, ?, ?)", (message.id, message.author.id, message.content, message.created_at))
+            conn.commit()
+
+@client.event
+async def on_raw_message_delete(payload):
+    if payload.channel_id == int(ADVERTISEMENT_CHANNEL_ID):
+        message = payload.cached_message
+        if message:
+            author_id = message.author.id
+            content = message.content
+        else:
+            with sqlite3.connect("DailyGamesPosts.db") as conn:
+                cursor = conn.cursor()
+                row = cursor.execute("SELECT author_id, content FROM advertisement_messages WHERE id = ?", (payload.message_id,)).fetchone()
+                if row:
+                    author_id, content = row
+                else:
+                    author_id = None
+                    content = None
+        if author_id and content:
+            if author_id != client.user.id:
+                if message:
+                    await message.channel.send(f"<@{author_id}> is trying to cheat! They removed a message with content: '{content}'.")
+                else:
+                    await client.get_channel(payload.channel_id).send(f"<@{author_id}> is trying to cheat! They removed a message with content: '{content}'.")
+        else:
+            reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
+            await reporting_thread.send(f"Someone is trying to cheat! They removed a message in <#{payload.channel_id}> but the content was not cached nor stored.")
+    
+@client.event
+async def on_raw_message_edit(payload):
+    if payload.channel_id == int(ADVERTISEMENT_CHANNEL_ID):
+        old_message = payload.cached_message
+        new_message = payload.message
+        author_id = new_message.author.id
+        if new_message.author.id != client.user.id:
+            if old_message:
+                old_content = old_message.content
+            else:
+                with sqlite3.connect("DailyGamesPosts.db") as conn:
+                    cursor = conn.cursor()
+                    row = cursor.execute("SELECT content FROM advertisement_messages WHERE id = ?", (payload.message_id,)).fetchone()
+                    if row:
+                        old_content = row[0]
+                    else:
+                        old_content = None
+            if old_content:
+                if author_id != client.user.id:
+                    try:
+                        await new_message.reply(f"<@{author_id}> is trying to cheat! They edited this message! It originally said: '{old_content}'.")
+                    except discord.NotFound:
+                        await new_message.channel.send(f"<@{author_id}> is trying to cheat! They edited a message that originally said: '{old_content}'. The new content is '{new_message.content}'")
+            else:
+                if author_id != client.user.id:
+                    try:
+                        await new_message.reply(f"<@{author_id}> is trying to cheat! They edited this message but the original content was not cached.")
+                    except discord.NotFound:
+                        await new_message.channel.send(f"<@{author_id}> is trying to cheat! They edited a message but the original content was not cached. The new content is '{new_message.content}'")
+
 client.run(TOKEN)
