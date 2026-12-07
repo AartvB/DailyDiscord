@@ -881,8 +881,14 @@ class MyClient(discord.Client):
                 organisation = data['provider']['name']
                 rocket_name = data['vehicle']['name']
                 takeoff_location = f"{data['pad']['location']['name']} in {data['pad']['location']['statename']}, {data['pad']['location']['country']}"
-                weather = data['weather_summary'].strip().replace('\n', ', ')
-                description = f"**Next Rocket Launch:** A {organisation} {rocket_name} rocket will launch the {code} mission on <t:{timestamp}:F> (<t:{timestamp}:R>) from {takeoff_location}. Weather conditions at the launch site are expected to be: {weather}."
+
+                temperatureF = float(data['weather_temp'])
+                temperatureC = (temperatureF - 32) * 5 / 9
+                condition = str(data['weather_condition'])
+                wind_speed_mph = float(data['weather_wind_mph'])
+                wind_speed_kmh = wind_speed_mph * 1.609344
+                weather_summary = f"{condition}, Temp: {temperatureF:.1f} ºF/{temperatureC:.1f} ºC, Wind: {wind_speed_mph:.1f} mph/{wind_speed_kmh:.1f} kmh"
+                description = f"**Next Rocket Launch:** A {organisation} {rocket_name} rocket will launch the {code} mission on <t:{timestamp}:F> (<t:{timestamp}:R>) from {takeoff_location}. Weather conditions at the launch site are expected to be: {weather_summary}."
                 await interaction.followup.send(description)
             except requests.RequestException as e:
                 await interaction.followup.send(f"Error fetching rocket launch data: {e}")
