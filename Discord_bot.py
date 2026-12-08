@@ -830,7 +830,7 @@ class MyClient(discord.Client):
                         await interaction.response.send_message("This post was already reported as an advertisement.", ephemeral=True)
                         return
                     cursor.execute("UPDATE latest_ad SET timestamp = ?", (post_time,))
-                    cursor.execute("DELETE FROM advertisements WHERE timestamp < ?", (datetime.now(UTC_TZ) - datetime.timedelta(days=4),))
+                    cursor.execute("DELETE FROM advertisements WHERE timestamp < ?", (datetime.now(UTC_TZ) - timedelta(days=4),))
                     conn.commit()
                 delta = int(post_time - latest_ad_timestamp); days, rem = divmod(delta, 24 * 60 * 60); hours, rem = divmod(rem, 60 * 60); minutes, seconds = divmod(rem, 60)
                 delta_since_post = int(time.time() - post_time); days_since_post, rem_since_post = divmod(delta_since_post, 24 * 60 * 60); hours_since_post, rem_since_post = divmod(rem_since_post, 60 * 60); minutes_since_post, seconds_since_post = divmod(rem_since_post, 60)
