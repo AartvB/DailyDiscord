@@ -48,6 +48,8 @@ BOTBOUWER_ROLE_ID = int(os.getenv('BOTBOUWER_ROLE_ID'))
 DAILY_GAMES_ID = int(os.getenv('DAILY_GAMES_ID'))
 DAILYGAMES_BOT_ID = int(os.getenv('DAILYGAMES_BOT_ID'))
 ICAL_URL = os.getenv('ICAL_URL')
+API_NINJAS_KEY = os.getenv('API_NINJAS_KEY')
+ZODIAC_SIGNS = ["aries", "taurus", "gemini", "cancer", "leo", "virgo", "libra", "scorpio", "sagittarius", "capricorn", "aquarius", "pisces"]
 
 # Helpers for /rocket's wind speed
 def get_beaufort_wind_scale(wind_speed_kmh):
@@ -167,6 +169,9 @@ async def autocomplete_scream(interaction: discord.Interaction, current: str):
     result = [discord.app_commands.Choice(name=key, value=key) for key, row in screams.items() if current.lower() in key.lower()][:25]
     del screams
     return result
+
+async def autocomplete_horoscope(interaction: discord.Interaction, current: str):
+    return [discord.app_commands.Choice(name=sign.capitalize(), value=sign) for sign in ZODIAC_SIGNS if current.lower() in sign.lower()]
 
 class ConfirmView(discord.ui.View):
     def __init__(self, user_id: int):
@@ -1062,6 +1067,21 @@ class MyClient(discord.Client):
                 await interaction.response.send_message("Reversed text is too long. Please keep it under 2000 characters.", ephemeral=True)
                 return
             await interaction.response.send_message(reversed_text)
+
+        @self.tree.command(name="horoscope", description="Get your daily horoscope")
+        @discord.app_commands.autocomplete(sign=autocomplete_horoscope)
+        async def horoscope(interaction: discord.Interaction, sign: str):
+            if sign.lower() not in ZODIAC_SIGNS:
+                await interaction.response.send_message(f"Invalid zodiac sign. Please choose from: {', '.join(ZODIAC_SIGNS)}", ephemeral=True)
+                return
+            try:
+                response = requests.get(f"https://freehoroscopeapi.com/api/v1/get-horoscope/daily?sign={sign.lower()}")
+                response.raise_for_status()
+                data = response.json()
+                horoscope_text = data['data']['horoscope']
+                await interaction.response.send_message(f"**{sign.capitalize()} Horoscope:** {horoscope_text}")
+            except requests.RequestException as e:
+                await interaction.response.send_message(f"Error fetching horoscope: {e}", ephemeral=True)
 
 async def background_task(client):
     await client.wait_until_ready()
