@@ -1132,9 +1132,9 @@ class MyClient(discord.Client):
             except requests.RequestException as e:
                 print(f"Error fetching activity: {e}")
                 if str(e).startswith("404 Client Error: Not Found for url: "):
-                    await interaction.followup.send(f"No activities found with the specified criteria (activity type: {activitytype}, participants: {participants}). Please try different options.")
+                    await interaction.followup.send(f"No activities found with the specified criteria (activity type: {activitytype}, participants: {participants}). Please try different options.", ephemeral=True)
                 else:
-                    await interaction.followup.send("Failed to fetch an activity. Please try again later.")
+                    await interaction.followup.send("Failed to fetch an activity. Please try again later.", ephemeral=True)
 
 async def background_task(client):
     await client.wait_until_ready()
