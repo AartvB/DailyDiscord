@@ -1083,6 +1083,59 @@ class MyClient(discord.Client):
             except requests.RequestException as e:
                 await interaction.response.send_message(f"Error fetching horoscope: {e}", ephemeral=True)
 
+        @self.tree.command(name="imbored", description="Get an activity suggestion to do when you're bored")
+        @discord.app_commands.describe(activitytype="Type of activity")
+        @discord.app_commands.choices(activitytype=[
+            discord.app_commands.Choice(name="Education", value="education"),
+            discord.app_commands.Choice(name="Recreational", value="recreational"),
+            discord.app_commands.Choice(name="Social", value="social"),
+            discord.app_commands.Choice(name="Charity", value="charity"),
+            discord.app_commands.Choice(name="Cooking", value="cooking"),
+            discord.app_commands.Choice(name="Relaxation", value="relaxation"),
+            discord.app_commands.Choice(name="Busywork", value="busywork")
+        ])
+        @discord.app_commands.describe(participants="Number of participants")
+        @discord.app_commands.choices(participants=[
+            discord.app_commands.Choice(name="1", value=1),
+            discord.app_commands.Choice(name="2", value=2),
+            discord.app_commands.Choice(name="3", value=3),
+            discord.app_commands.Choice(name="4", value=4),
+            discord.app_commands.Choice(name="5", value=5),
+            discord.app_commands.Choice(name="6", value=6),
+            discord.app_commands.Choice(name="8", value=8)
+        ])
+        async def im_bored(interaction: discord.Interaction, activitytype: str = None, participants: int = None):
+            await interaction.response.defer()  # Defer the response to avoid timeout
+            url = "https://bored-api.appbrewery.com/"
+            if activitytype or participants:
+                url += 'filter?'
+                if activitytype:
+                    url += f'type={activitytype}'
+                    if participants:
+                        url += f'&participants={participants}'
+                else:
+                    url += f'participants={participants}'
+            else:
+                url += 'random'
+            try:
+                response = requests.get(url)
+                response.raise_for_status()  # Raise an error for bad responses
+                data = response.json()
+                if activitytype or participants:
+                    data = random.choice(data)
+                activity = data['activity']
+                participants = f"{data['participants']} participant{'s' if data['participants'] > 1 else ''}"
+                accessibility = data['accessibility']
+                duration = data['duration']
+                kidFriendly = 'kid-friendly' if data['kidFriendly'] else 'not kid-friendly'
+                await interaction.followup.send(f"You can {activity[0].lower()+activity[1:]}! You can do it with {participants} and has {accessibility[0].lower()+accessibility[1:]}. It takes a few {duration} and is {kidFriendly}.")
+            except requests.RequestException as e:
+                print(f"Error fetching activity: {e}")
+                if str(e).startswith("404 Client Error: Not Found for url: "):
+                    await interaction.followup.send(f"No activities found with the specified criteria (activity type: {activitytype}, participants: {participants}). Please try different options.")
+                else:
+                    await interaction.followup.send("Failed to fetch an activity. Please try again later.")
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
