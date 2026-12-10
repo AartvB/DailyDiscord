@@ -1112,13 +1112,13 @@ class MyClient(discord.Client):
                 accessibility = data['accessibility']
                 duration = data['duration']
                 kidFriendly = 'kid-friendly' if data['kidFriendly'] else 'not kid-friendly'
-                await interaction.followup.send(f"You can {activity[0].lower()+activity[1:]}! You can do it with {participants} and has {accessibility[0].lower()+accessibility[1:]}. It takes a few {duration} and is {kidFriendly}.")
+                await interaction.response.send_message(f"You can {activity[0].lower()+activity[1:]}! You can do it with {participants} and has {accessibility[0].lower()+accessibility[1:]}. It takes a few {duration} and is {kidFriendly}.")
             except requests.RequestException as e:
                 print(f"Error fetching activity: {e}")
                 if str(e).startswith("404 Client Error: Not Found for url: "):
-                    await interaction.followup.send(f"No activities found with the specified criteria (activity type: {activitytype}, participants: {participants}). Please try different options.", ephemeral=True)
+                    await interaction.response.send_message(f"No activities found with the specified criteria (activity type: {activitytype}, participants: {participants}). Please try different options.", ephemeral=True)
                 else:
-                    await interaction.followup.send("Failed to fetch an activity. Please try again later.", ephemeral=True)
+                    await interaction.response.send_message("Failed to fetch an activity. Please try again later.", ephemeral=True)
 
 async def background_task(client):
     await client.wait_until_ready()
