@@ -1089,7 +1089,6 @@ class MyClient(discord.Client):
             discord.app_commands.Choice(name="8", value=8)
         ])
         async def im_bored(interaction: discord.Interaction, activitytype: str = None, participants: int = None):
-            await interaction.response.defer()  # Defer the response to avoid timeout
             url = "https://bored-api.appbrewery.com/"
             if activitytype or participants:
                 url += 'filter?'
