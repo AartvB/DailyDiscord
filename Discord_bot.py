@@ -49,9 +49,11 @@ DAILY_GAMES_ID = int(os.getenv('DAILY_GAMES_ID'))
 DAILYGAMES_BOT_ID = int(os.getenv('DAILYGAMES_BOT_ID'))
 ICAL_URL = os.getenv('ICAL_URL')
 API_NINJAS_KEY = os.getenv('API_NINJAS_KEY')
+HOT_POTATO_CHANNEL_ID = int(os.getenv('HOT_POTATO_CHANNEL_ID'))
+HOT_POTATO_COMMAND_ID = int(os.getenv('HOT_POTATO_COMMAND_ID'))
 ZODIAC_SIGNS = ["aries", "taurus", "gemini", "cancer", "leo", "virgo", "libra", "scorpio", "sagittarius", "capricorn", "aquarius", "pisces"]
 
-# Helpers for /rocket's wind speed
+# Helpers functions
 def get_beaufort_wind_scale(wind_speed_kmh):
     thresholds = (2, 5, 11, 19, 28, 38, 49, 61, 74, 88, 102, 117)
     return next((i for i, limit in enumerate(thresholds) if wind_speed_kmh <= limit),12)
@@ -61,6 +63,17 @@ def get_beaufort_description(scale):
     if scale not in descriptions:
         raise ValueError(f"Invalid Beaufort scale: {scale}")
     return descriptions[scale]
+
+def get_hot_potato_available_users(user_id=None):
+    with sqlite3.connect("DailyGamesPosts.db") as conn:
+        cursor = conn.cursor()
+        eliminated_users = cursor.execute("SELECT user_id FROM hot_potato_eliminated").fetchall()
+        eliminated_user_ids = [user_id for (user_id,) in eliminated_users]
+        skipped_user_ids = cursor.execute("SELECT userid FROM mention_settings WHERE mention_enabled = 0").fetchall()
+        skipped_user_ids = [user_id for (user_id,) in skipped_user_ids]
+        guild = client.get_guild(DAILY_GAMES_ID)
+        available_users = [member.id for member in guild.members if not member.bot and member.id not in eliminated_user_ids and member.id not in skipped_user_ids and member.id != user_id]
+    return available_users
 
 # Autocomplete helpers
 async def autocomplete_subscribe_rugby_matches(interaction: discord.Interaction, current: str):
@@ -138,6 +151,9 @@ def setup_database():
         cursor.execute('CREATE TABLE IF NOT EXISTS secret_santa (userid INTEGER PRIMARY KEY, secret_santa_id INTEGER)')
         cursor.execute('CREATE TABLE IF NOT EXISTS latest_xkcd (comic_number INTEGER PRIMARY KEY)')
         cursor.execute('CREATE TABLE IF NOT EXISTS advertisement_messages (id INTEGER PRIMARY KEY, content TEXT, author_id INTEGER, timestamp DATETIME)')
+        cursor.execute("CREATE TABLE IF NOT EXISTS hot_potato_parameters (parameter TEXT PRIMARY KEY, value INTEGER)")
+        cursor.execute("CREATE TABLE IF NOT EXISTS hot_potato_eliminated (user_id INTEGER PRIMARY KEY)")
+        cursor.execute("CREATE TABLE IF NOT EXISTS hot_potato_winners (user_id INTEGER PRIMARY KEY, win_time INTEGER)")
         conn.commit()
         if (cursor.execute('SELECT COUNT(*) FROM currentmatch').fetchone()[0] == 0):
             cursor.execute('INSERT INTO currentmatch (matchname) VALUES (?)', ('Test',))
@@ -145,6 +161,7 @@ def setup_database():
             cursor.execute('INSERT INTO latest_ad (timestamp) VALUES (?)', (0,))
         if (cursor.execute('SELECT COUNT(*) FROM latest_daily_message').fetchone()[0] == 0):
             cursor.execute('INSERT INTO latest_daily_message (date) VALUES (?)', (datetime.now().strftime("%Y-%m-%d"),))
+        cursor.execute("INSERT OR IGNORE INTO hot_potato_parameters (parameter, value) VALUES ('next_guess_time', 0)")
         conn.commit()
 
 async def autocomplete_scream(interaction: discord.Interaction, current: str):
@@ -156,6 +173,17 @@ async def autocomplete_scream(interaction: discord.Interaction, current: str):
 
 async def autocomplete_horoscope(interaction: discord.Interaction, current: str):
     return [discord.app_commands.Choice(name=sign.capitalize(), value=sign) for sign in ZODIAC_SIGNS if current.lower() in sign.lower()]
+
+async def autocomplete_hot_potato(interaction: discord.Interaction, current: str):
+    available_users = get_hot_potato_available_users(interaction.user.id)
+    suggestions = []
+    for user_id in available_users:
+        user = interaction.guild.get_member(user_id)
+        if not user:
+            continue
+        if user and current.lower() in user.display_name.lower():
+            suggestions.append(discord.app_commands.Choice(name=user.display_name, value=str(user.id)))
+    return suggestions[:25]
 
 class ConfirmView(discord.ui.View):
     def __init__(self, user_id: int):
@@ -214,6 +242,7 @@ class MyClient(discord.Client):
         self.rugby_schedule_task = self.loop.create_task(schedule_rugby_matches(self))
         self.xkcd_task = self.loop.create_task(send_latest_xkcd(self))
         self.memory_check = self.loop.create_task(check_memory_status(self))
+        self.potato_task = self.loop.create_task(hot_potato(self))
         self.tree = discord.app_commands.CommandTree(self)
 
         async def interaction_check(interaction: discord.Interaction):
@@ -839,6 +868,8 @@ class MyClient(discord.Client):
                 with sqlite3.connect("DailyGamesPosts.db") as conn:
                     cursor = conn.cursor()
                     cursor.execute("INSERT OR REPLACE INTO mention_settings (userid, mention_enabled) VALUES (?, ?)", (interaction.user.id, int(mention)))
+                    if not mention:
+                        cursor.execute("INSERT OR REPLACE INTO hot_potato_eliminated (user_id) VALUES (?)", (interaction.user.id))
                     conn.commit()
                 await interaction.response.send_message(f"Your mention settings have been updated to {'participate' if mention else 'not participate'} in bot game mentions.", ephemeral=True)
                 thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
@@ -1118,6 +1149,47 @@ class MyClient(discord.Client):
                     await interaction.response.send_message(f"No activities found with the specified criteria (activity type: {activitytype}, participants: {participants}). Please try different options.", ephemeral=True)
                 else:
                     await interaction.response.send_message("Failed to fetch an activity. Please try again later.", ephemeral=True)
+
+        @self.tree.command(name="passpotato", description="Pass the hot potato to another user.")
+        @discord.app_commands.describe(user="The user to pass the hot potato to.")
+        @discord.app_commands.autocomplete(user=autocomplete_hot_potato)
+        async def passpotato(interaction: discord.Interaction, user: str):
+            try:
+                with sqlite3.connect("DailyGamesPosts.db") as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='current_user'")
+                    current_user = cursor.fetchone()
+                    if current_user is None or current_user[0] != interaction.user.id:
+                        await interaction.response.send_message("You don't have the hot potato!", ephemeral=True)
+                        return
+
+                    user = interaction.guild.get_member(int(user))
+                    if not user:
+                        await interaction.response.send_message("User not found in this server.", ephemeral=True)
+                        return
+                    
+                    if user.id == interaction.user.id:
+                        await interaction.response.send_message("You cannot pass the hot potato to yourself!", ephemeral=True)
+                        return
+
+                    available_users = get_hot_potato_available_users(interaction.user.id)
+                    if user.id not in available_users:
+                        await interaction.response.send_message(f"{user.mention} is not eligible to receive the hot potato.", ephemeral=True)
+                        return
+
+                    cursor.execute("UPDATE hot_potato_parameters SET value=? WHERE parameter='current_user'", (user.id,))
+                    conn.commit()
+
+                    thread = await client.fetch_channel(HOT_POTATO_CHANNEL_ID)
+                    message_id = cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='message_id'").fetchone()
+                    message = await thread.fetch_message(message_id[0])
+                    # await message.delete()
+                    message = await thread.send(f"<@{interaction.user.id}> has given the hot potato to <@{user.id}>. Pass it on to a new user using </passpotato:{HOT_POTATO_COMMAND_ID}> before it explodes!")
+                    cursor.execute("UPDATE hot_potato_parameters SET value=? WHERE parameter='message_id'", (message.id,))
+                    conn.commit()
+                    await interaction.response.send_message(f"You have given the hot potato to <@{user.id}>.", ephemeral=True)
+            except Exception as e:
+                await interaction.response.send_message(f"An error occurred while trying to pass the hot potato: {e}", ephemeral=True)
 
 async def background_task(client):
     await client.wait_until_ready()
@@ -1414,8 +1486,71 @@ async def send_latest_xkcd(client):
             print(f"Error sending latest xkcd comic: {e}")
         await asyncio.sleep(60)
         
+async def hot_potato(client):
+    await client.wait_until_ready()
+    while not client.is_closed():
+        try:
+            global restarting
+            if not restarting:
+                now = datetime.now()
+                with sqlite3.connect("DailyGamesPosts.db") as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='next_guess_time'")
+                    next_guess_time = cursor.fetchone()
+                    cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='end_time'")
+                    end_time = cursor.fetchone()
+                    if next_guess_time is not None and next_guess_time[0] is not None and next_guess_time[0] <= now.timestamp():
+                        user = random.choice(get_hot_potato_available_users())
+                        end_time = (now + timedelta(seconds=random.randint(60*60*10, 60*60*20))).timestamp()
+                        cursor.execute("DELETE FROM hot_potato_parameters")
+                        cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('end_time', ?)", (end_time,))
+                        cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('next_guess_time', ?)", (None,))
+                        cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('current_user', ?)", (user,))
+                        conn.commit()
+                        thread = await client.fetch_channel(HOT_POTATO_CHANNEL_ID)
+                        message = await thread.send(f"<@{user}> has the hot potato! Pass it on to a new user using </passpotato:{HOT_POTATO_COMMAND_ID}> before it explodes!")
+                        cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('message_id', ?)", (message.id,))
+                        conn.commit()
+                    elif end_time is not None and end_time[0] is not None and end_time[0] <= now.timestamp():
+                        cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='current_user'")
+                        current_user = cursor.fetchone()
+                        cursor.execute("INSERT OR IGNORE INTO hot_potato_eliminated (user_id) VALUES (?)", (current_user[0],))
+                        conn.commit()
+                        thread = await client.fetch_channel(HOT_POTATO_CHANNEL_ID)
+                        message_id = cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='message_id'").fetchone()
+                        message = await thread.fetch_message(message_id[0])
+                        # await message.delete()
+                        text = f"The potato exploded while <@{current_user[0]}> had it! They are eliminated from the game."
+                        await thread.send(text)
+                        players_left = get_hot_potato_available_users()
+                        if len(players_left) == 1:
+                            winner = players_left[0]
+                            text = f"\n\n<@{winner}> is the last player standing and wins the hot potato game!"
+                            isWinner = cursor.execute("SELECT user_id FROM hot_potato_winners WHERE user_id=?", (winner,)).fetchone()
+                            if isWinner is None:
+                                cursor.execute("INSERT INTO hot_potato_winners (user_id, win_time) VALUES (?, ?)", (winner, 1))
+                            else:
+                                cursor.execute("UPDATE hot_potato_winners SET win_time = win_time + 1 WHERE user_id=?", (winner,))
+                            cursor.execute("DELETE FROM hot_potato_eliminated")
+                            users_not_mentioned = cursor.execute("SELECT user_id FROM mention_settings WHERE mention_enabled=0").fetchall()
+                            for (user_id,) in users_not_mentioned:
+                                cursor.execute("INSERT OR IGNORE INTO hot_potato_eliminated (user_id) VALUES (?)", (user_id,))
+                            winners = cursor.execute("SELECT user_id, win_time FROM hot_potato_winners ORDER BY win_time DESC").fetchall()
+                            text += f"\n\nWinner leaderboard:\n{'\n'.join([f'<@{user_id}>: {win_time} wins' for user_id, win_time in winners])}"
+                        else:
+                            text = f"\n\n {len(players_left)} players left: {', '.join([f'<@{user_id}>' for user_id in players_left])}"
+                        await thread.send(text, allowed_mentions=discord.AllowedMentions(users=False))
+                        next_guess_time = (now + timedelta(seconds=random.randint(60*60*10, 60*60*20))).timestamp()
+                        cursor.execute("DELETE FROM hot_potato_parameters")
+                        cursor.execute("INSERT OR REPLACE INTO hot_potato_parameters (parameter, value) VALUES ('next_guess_time', ?)", (next_guess_time,))
+                        conn.commit()
+        except Exception as e:
+            print(f"Error with hot potato: {e}")
+        await asyncio.sleep(60)
+
 intents = discord.Intents.default()
 intents.message_content = True
+intents.members = True
 client = MyClient(intents=intents)
 
 @client.event
