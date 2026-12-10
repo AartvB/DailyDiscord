@@ -57,25 +57,9 @@ def get_beaufort_wind_scale(wind_speed_kmh):
     return next((i for i, limit in enumerate(thresholds) if wind_speed_kmh <= limit),12)
 
 def get_beaufort_description(scale):
-    descriptions = {
-        0: "Calm",
-        1: "Light air",
-        2: "Light breeze",
-        3: "Gentle breeze",
-        4: "Moderate breeze",
-        5: "Fresh breeze",
-        6: "Strong breeze",
-        7: "Moderate gale",
-        8: "Gale",
-        9: "Severe gale",
-        10: "Storm",
-        11: "Violent storm",
-        12: "Hurricane force",
-    }
-
+    descriptions = {0: "Calm", 1: "Light air", 2: "Light breeze", 3: "Gentle breeze", 4: "Moderate breeze", 5: "Fresh breeze", 6: "Strong breeze", 7: "Moderate gale", 8: "Gale", 9: "Severe gale", 10: "Storm", 11: "Violent storm", 12: "Hurricane force",}
     if scale not in descriptions:
         raise ValueError(f"Invalid Beaufort scale: {scale}")
-
     return descriptions[scale]
 
 # Autocomplete helpers
