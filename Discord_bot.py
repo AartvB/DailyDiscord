@@ -1192,6 +1192,8 @@ class MyClient(discord.Client):
                     await interaction.response.send_message(f"You have given the hot potato to <@{user.id}>.", ephemeral=True)
             except Exception as e:
                 await interaction.response.send_message(f"An error occurred while trying to pass the hot potato: {e}", ephemeral=True)
+                reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
+                await reporting_thread.send(f"Error with passing the hot potato: {e}")
 
         @self.tree.command(name="coinflip", description="Flip a coin")
         async def coinflip(interaction: discord.Interaction):
@@ -1583,6 +1585,8 @@ async def hot_potato(client):
                         await thread.send(f"The next potato will be given to a random player between <t:{early_time}:t> (<t:{early_time}:R>) and <t:{late_time}:t> (<t:{late_time}:R>).")
         except Exception as e:
             print(f"Error with hot potato: {e}")
+            reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
+            await reporting_thread.send(f"Error with hot potato: {e}")
         await asyncio.sleep(60)
 
 intents = discord.Intents.default()
