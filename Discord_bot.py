@@ -64,15 +64,17 @@ def get_beaufort_description(scale):
         raise ValueError(f"Invalid Beaufort scale: {scale}")
     return descriptions[scale]
 
-def get_hot_potato_available_users(user_id=None):
+async def get_hot_potato_available_users(user_id=None):
     with sqlite3.connect("DailyGamesPosts.db") as conn:
         cursor = conn.cursor()
-        eliminated_users = cursor.execute("SELECT user_id FROM hot_potato_eliminated").fetchall()
-        eliminated_user_ids = [user_id for (user_id,) in eliminated_users]
-        skipped_user_ids = cursor.execute("SELECT userid FROM mention_settings WHERE mention_enabled = 0").fetchall()
-        skipped_user_ids = [user_id for (user_id,) in skipped_user_ids]
+        active_user_ids = [user_id for (user_id,) in cursor.execute("SELECT user_id FROM hot_potato_active").fetchall()]
         guild = client.get_guild(DAILY_GAMES_ID)
-        available_users = [member.id for member in guild.members if not member.bot and member.id not in eliminated_user_ids and member.id not in skipped_user_ids and member.id != user_id]
+        guild_users = [member async for member in guild.fetch_members()]
+        users_left = [user_id for user_id in active_user_ids if user_id not in [member.id for member in guild_users]]
+        for user_id in users_left:
+            cursor.execute("DELETE FROM hot_potato_active WHERE user_id = ?", (user_id,))
+        available_users = [id for id in active_user_ids if id not in users_left and id != user_id]
+        conn.commit()
     return available_users
 
 # Autocomplete helpers
@@ -152,7 +154,7 @@ def setup_database():
         cursor.execute('CREATE TABLE IF NOT EXISTS latest_xkcd (comic_number INTEGER PRIMARY KEY)')
         cursor.execute('CREATE TABLE IF NOT EXISTS advertisement_messages (id INTEGER PRIMARY KEY, content TEXT, author_id INTEGER, timestamp DATETIME)')
         cursor.execute("CREATE TABLE IF NOT EXISTS hot_potato_parameters (parameter TEXT PRIMARY KEY, value INTEGER)")
-        cursor.execute("CREATE TABLE IF NOT EXISTS hot_potato_eliminated (user_id INTEGER PRIMARY KEY)")
+        cursor.execute("CREATE TABLE IF NOT EXISTS hot_potato_active (user_id INTEGER PRIMARY KEY)")
         cursor.execute("CREATE TABLE IF NOT EXISTS hot_potato_winners (user_id INTEGER PRIMARY KEY, win_time INTEGER)")
         conn.commit()
         if (cursor.execute('SELECT COUNT(*) FROM currentmatch').fetchone()[0] == 0):
@@ -175,14 +177,14 @@ async def autocomplete_horoscope(interaction: discord.Interaction, current: str)
     return [discord.app_commands.Choice(name=sign.capitalize(), value=sign) for sign in ZODIAC_SIGNS if current.lower() in sign.lower()]
 
 async def autocomplete_hot_potato(interaction: discord.Interaction, current: str):
-    available_users = get_hot_potato_available_users(interaction.user.id)
+    available_users = await get_hot_potato_available_users(interaction.user.id)
     suggestions = []
     for user_id in available_users:
         user = interaction.guild.get_member(user_id)
         if not user:
             continue
         if user and current.lower() in user.display_name.lower():
-            suggestions.append(discord.app_commands.Choice(name=user.display_name, value=str(user.id)))
+            suggestions.append(discord.app_commands.Choice(name=f"{user.display_name} (@{str(user)})", value=str(user.id)))
     return suggestions[:25]
 
 class ConfirmView(discord.ui.View):
@@ -869,7 +871,7 @@ class MyClient(discord.Client):
                     cursor = conn.cursor()
                     cursor.execute("INSERT OR REPLACE INTO mention_settings (userid, mention_enabled) VALUES (?, ?)", (interaction.user.id, int(mention)))
                     if not mention:
-                        cursor.execute("INSERT OR REPLACE INTO hot_potato_eliminated (user_id) VALUES (?)", (interaction.user.id))
+                        cursor.execute("DELETE FROM hot_potato_active WHERE user_id = ?", (interaction.user.id,))
                     conn.commit()
                 await interaction.response.send_message(f"Your mention settings have been updated to {'participate' if mention else 'not participate'} in bot game mentions.", ephemeral=True)
                 thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
@@ -1172,7 +1174,7 @@ class MyClient(discord.Client):
                         await interaction.response.send_message("You cannot pass the hot potato to yourself!", ephemeral=True)
                         return
 
-                    available_users = get_hot_potato_available_users(interaction.user.id)
+                    available_users = await get_hot_potato_available_users(interaction.user.id)
                     if user.id not in available_users:
                         await interaction.response.send_message(f"{user.mention} is not eligible to receive the hot potato.", ephemeral=True)
                         return
@@ -1525,7 +1527,7 @@ async def hot_potato(client):
                     cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='end_time'")
                     end_time = cursor.fetchone()
                     if next_guess_time is not None and next_guess_time[0] is not None and next_guess_time[0] <= now.timestamp():
-                        user = random.choice(get_hot_potato_available_users())
+                        user = random.choice(await get_hot_potato_available_users())
                         end_time = (now + timedelta(seconds=random.randint(60*60*10, 60*60*20))).timestamp()
                         cursor.execute("DELETE FROM hot_potato_parameters")
                         cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('end_time', ?)", (end_time,))
@@ -1533,13 +1535,16 @@ async def hot_potato(client):
                         cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('current_user', ?)", (user,))
                         conn.commit()
                         thread = await client.fetch_channel(HOT_POTATO_CHANNEL_ID)
-                        message = await thread.send(f"<@{user}> has the hot potato! Pass it on to a new user using </passpotato:{HOT_POTATO_COMMAND_ID}> before it explodes!")
+                        early_time = (now + timedelta(seconds=60*60*10)).timestamp()
+                        late_time = (now + timedelta(seconds=60*60*20)).timestamp()
+                        message = await thread.send(f"<@{user}> has the hot potato! Pass it on to a new user using </passpotato:{HOT_POTATO_COMMAND_ID}> before it explodes! It will explode between <t:{early_time}:t> (<t:{early_time}:R>) and <t:{late_time}:t> (<t:{late_time}:R>).")
                         cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('message_id', ?)", (message.id,))
                         conn.commit()
                     elif end_time is not None and end_time[0] is not None and end_time[0] <= now.timestamp():
                         cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='current_user'")
                         current_user = cursor.fetchone()
-                        cursor.execute("INSERT OR IGNORE INTO hot_potato_eliminated (user_id) VALUES (?)", (current_user[0],))
+                        cursor.execute("DELETE FROM hot_potato_active WHERE user_id=?", (current_user[0],))
+                        cursor.execute("UPDATE hot_potato_parameters SET value = NULL WHERE parameter='current_user'")
                         conn.commit()
                         thread = await client.fetch_channel(HOT_POTATO_CHANNEL_ID)
                         message_id = cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='message_id'").fetchone()
@@ -1547,7 +1552,7 @@ async def hot_potato(client):
                         # await message.delete()
                         text = f"The potato exploded while <@{current_user[0]}> had it! They are eliminated from the game."
                         await thread.send(text)
-                        players_left = get_hot_potato_available_users()
+                        players_left = await get_hot_potato_available_users()
                         if len(players_left) == 1:
                             winner = players_left[0]
                             text = f"\n\n<@{winner}> is the last player standing and wins the hot potato game!"
@@ -1556,10 +1561,14 @@ async def hot_potato(client):
                                 cursor.execute("INSERT INTO hot_potato_winners (user_id, win_time) VALUES (?, ?)", (winner, 1))
                             else:
                                 cursor.execute("UPDATE hot_potato_winners SET win_time = win_time + 1 WHERE user_id=?", (winner,))
-                            cursor.execute("DELETE FROM hot_potato_eliminated")
-                            users_not_mentioned = cursor.execute("SELECT user_id FROM mention_settings WHERE mention_enabled=0").fetchall()
-                            for (user_id,) in users_not_mentioned:
-                                cursor.execute("INSERT OR IGNORE INTO hot_potato_eliminated (user_id) VALUES (?)", (user_id,))
+                            cursor.execute("DELETE FROM hot_potato_active")
+                            guild = client.get_guild(DAILY_GAMES_ID)
+                            guild_users = [member async for member in guild.fetch_members()]
+                            users_in_guild = [member.id for member in guild_users if not member.bot]
+                            users_not_mentioned = cursor.execute("SELECT userid FROM mention_settings WHERE mention_enabled=0").fetchall()
+                            players = [user_id for user_id in users_in_guild if user_id not in [u[0] for u in users_not_mentioned]]
+                            for user_id in players:
+                                cursor.execute("INSERT OR IGNORE INTO hot_potato_active (user_id) VALUES (?)", (user_id,))
                             winners = cursor.execute("SELECT user_id, win_time FROM hot_potato_winners ORDER BY win_time DESC").fetchall()
                             text += f"\n\nWinner leaderboard:\n{'\n'.join([f'<@{user_id}>: {win_time} wins' for user_id, win_time in winners])}"
                         else:
@@ -1569,6 +1578,9 @@ async def hot_potato(client):
                         cursor.execute("DELETE FROM hot_potato_parameters")
                         cursor.execute("INSERT OR REPLACE INTO hot_potato_parameters (parameter, value) VALUES ('next_guess_time', ?)", (next_guess_time,))
                         conn.commit()
+                        early_time = (now + timedelta(seconds=60*60*10)).timestamp()
+                        late_time = (now + timedelta(seconds=60*60*20)).timestamp()
+                        await thread.send(f"The next potato will be given to a random player between <t:{early_time}:t> (<t:{early_time}:R>) and <t:{late_time}:t> (<t:{late_time}:R>).")
         except Exception as e:
             print(f"Error with hot potato: {e}")
         await asyncio.sleep(60)
