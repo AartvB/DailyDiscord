@@ -1191,6 +1191,17 @@ class MyClient(discord.Client):
             except Exception as e:
                 await interaction.response.send_message(f"An error occurred while trying to pass the hot potato: {e}", ephemeral=True)
 
+        @self.tree.command(name="coinflip", description="Flip a coin")
+        async def coinflip(interaction: discord.Interaction):
+            rand_value = random.random()
+            if rand_value < 0.495:
+                result = "heads"
+            elif rand_value < 0.99:
+                result = "tails"
+            else:
+                result = "its side!"
+            await interaction.response.send_message(f"The coin landed on {result}")
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
