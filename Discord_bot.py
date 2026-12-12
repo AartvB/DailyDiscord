@@ -1202,6 +1202,20 @@ class MyClient(discord.Client):
                 result = "its side!"
             await interaction.response.send_message(f"The coin landed on {result}")
 
+        @self.tree.command(name='detectlove', description='Do these two users love each other?')
+        @discord.app_commands.describe(user1="The first user")
+        @discord.app_commands.describe(user2="The second user")
+        async def lovedetect(interaction: discord.Interaction, user1: discord.User, user2: discord.User):
+            id_sum = user1.id + user2.id
+            days_since_epoch = (discord.utils.utcnow() - discord.utils.snowflake_time(0)).days
+            id_sum *= days_since_epoch
+            love_percentage = (id_sum % 101)
+            if user1.id == user2.id:
+                text = f"<@{user1.id}> loves themselves {love_percentage}%!"
+            else:
+                text = f"<@{user1.id}> and <@{user2.id}> love each other {love_percentage}%!"
+            await interaction.response.send_message(text, ephemeral=False)
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
