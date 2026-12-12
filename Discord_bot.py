@@ -1538,7 +1538,7 @@ async def hot_potato(client):
                             winners = cursor.execute("SELECT user_id, win_time FROM hot_potato_winners ORDER BY win_time DESC").fetchall()
                             text += f"\n\nWinner leaderboard:\n{'\n'.join([f'<@{user_id}>: {win_time} wins' for user_id, win_time in winners])}"
                         else:
-                            text = f"\n\n {len(players_left)} players left: {', '.join([f'<@{user_id}>' for user_id in players_left])}"
+                            text = f"{len(players_left)} players left: {', '.join([f'<@{user_id}>' for user_id in players_left])}"
                         await thread.send(text, allowed_mentions=discord.AllowedMentions(users=False))
                         next_guess_time = (now + timedelta(seconds=random.randint(60*60*10, 60*60*20))).timestamp()
                         cursor.execute("DELETE FROM hot_potato_parameters")
