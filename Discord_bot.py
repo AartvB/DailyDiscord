@@ -1336,7 +1336,7 @@ async def check_memory_status(client):
                     result += str(stat) + '\n'
                 print(result)
                 old_snapshot = new_snapshot
-                if memory_usage > 190:
+                if memory_usage > 170:
                     await graceful_restart(client)
                     return
         except Exception as e:
