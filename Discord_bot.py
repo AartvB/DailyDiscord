@@ -1220,6 +1220,15 @@ class MyClient(discord.Client):
                 text = f"<@{user1.id}> and <@{user2.id}> love each other {love_percentage}%!"
             await interaction.response.send_message(text, ephemeral=False)
 
+        @self.tree.command(name="tarot", description="Draw a tarot card")
+        async def tarot(interaction: discord.Interaction):
+            await interaction.response.defer()  # Defer the response to allow time for processing
+            cards = json.load(open("DailyTarot/DailyTarot.json", "r"))
+            card = random.choice(list(cards.keys()))
+            image_path = f"DailyTarot/{card}.webp"
+            file = discord.File(fp=image_path, filename="tarot_card.webp")
+            await interaction.followup.send(file=file, content=f"You drew '{card}'.\n\n{cards[card]}")
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
