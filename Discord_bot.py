@@ -77,6 +77,20 @@ async def get_hot_potato_available_users(user_id=None):
         conn.commit()
     return available_users
 
+async def get_wikipedia_languages():
+    response = requests.get("https://en.wikipedia.org/w/api.php",params={"action": "sitematrix", "format": "json", "smtype": "language", "smlangprop": "code|name|localname", "smsiteprop": "url",}, headers={"User-Agent": "DailyDiscordBot/1.0 (https://github.com/AartvB/DailyDiscord)"}, timeout=10)
+    response.raise_for_status()
+    data = response.json()
+    languages = {}
+    for key, value in data["sitematrix"].items():
+        if not key.isdigit():
+            continue
+
+        lang_code = value.get("code")
+        lang_name = value.get("localname", lang_code)
+        languages[lang_name] = lang_code
+    return languages
+
 # Autocomplete helpers
 async def autocomplete_subscribe_rugby_matches(interaction: discord.Interaction, current: str):
     user_id = interaction.user.id
@@ -134,6 +148,9 @@ async def autocomplete_cheer(interaction: discord.Interaction, current: str):
 
 async def autocomplete_rugby_tactic(interaction: discord.Interaction, current: str):
     return [discord.app_commands.Choice(name=tactic, value=tactic) for tactic in ["general", "insight", "physique", "technique"] if tactic.lower().startswith(current.lower())]
+
+async def wikipedia_language_autocomplete(interaction: discord.Interaction, current: str):
+    return [discord.app_commands.Choice(name=name, value=name) for name in WIKIPEDIA_LANGUAGES.keys() if current.lower() in name.lower()][:25]
 
 def setup_database():
     with sqlite3.connect("DailyGamesPosts.db") as conn:
@@ -1229,6 +1246,29 @@ class MyClient(discord.Client):
             file = discord.File(fp=image_path, filename="tarot_card.webp")
             await interaction.followup.send(file=file, content=f"You drew '{card}'.\n\n{cards[card]}")
 
+        @self.tree.command(name="wikipedia", description="Get a random Wikipedia article")
+        @discord.app_commands.describe(language="The language edition of Wikipedia to fetch the article from")
+        @discord.app_commands.autocomplete(language=wikipedia_language_autocomplete)
+        async def wikipedia(interaction: discord.Interaction, language: str = "English"):
+            try:
+                if not language:
+                    language = "English"  # Default to English if no language is provided
+                language_code = WIKIPEDIA_LANGUAGES.get(language)
+                if not language_code:
+                    await interaction.response.send_message("Invalid language selected.", ephemeral=True)
+                    return
+
+                response = requests.get(f"https://{language_code}.wikipedia.org/w/api.php?action=query&list=random&rnnamespace=0&rnlimit=1&format=json",headers={"User-Agent": "DailyDiscordBot/1.0 (https://github.com/AartvB/DailyDiscord)"})
+                response.raise_for_status()  # Raise an error for bad responses
+                data = response.json()
+                random_article = data['query']['random'][0]
+                title = random_article['title']
+                url = f"https://{language_code}.wikipedia.org/wiki/{title.replace(' ', '_')}"
+                await interaction.response.send_message(f"Here's a random {f'{language} ' if language else ''}Wikipedia article: {url}")
+            except Exception as e:
+                print(f"Error fetching Wikipedia article: {e}")
+                await interaction.response.send_message("Failed to fetch a random Wikipedia article. Please try again later.", ephemeral=True)
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
@@ -1607,6 +1647,9 @@ client = MyClient(intents=intents)
 async def on_ready():
     setup_database()
     print(f'Logged in as {client.user} (ID: {client.user.id})')
+
+    global WIKIPEDIA_LANGUAGES
+    WIKIPEDIA_LANGUAGES = await get_wikipedia_languages()
 
     ADVERTISEMENT_CHANNEL_ID = 666182291512623118
     advertisement_channel = await client.fetch_channel(ADVERTISEMENT_CHANNEL_ID)
