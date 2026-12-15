@@ -146,11 +146,29 @@ async def autocomplete_cheer(interaction: discord.Interaction, current: str):
         print(f"Error in autocomplete_cheer: {e}")
         return []
 
-async def autocomplete_rugby_tactic(interaction: discord.Interaction, current: str):
-    return [discord.app_commands.Choice(name=tactic, value=tactic) for tactic in ["general", "insight", "physique", "technique"] if tactic.lower().startswith(current.lower())]
-
 async def wikipedia_language_autocomplete(interaction: discord.Interaction, current: str):
     return [discord.app_commands.Choice(name=name, value=name) for name in WIKIPEDIA_LANGUAGES.keys() if current.lower() in name.lower()][:25]
+
+async def autocomplete_scream(interaction: discord.Interaction, current: str):
+    with open("screams.json", "r") as f:
+        screams = json.load(f)
+    result = [discord.app_commands.Choice(name=key, value=key) for key, row in screams.items() if current.lower() in key.lower()][:25]
+    del screams
+    return result
+
+async def autocomplete_horoscope(interaction: discord.Interaction, current: str):
+    return [discord.app_commands.Choice(name=sign.capitalize(), value=sign) for sign in ZODIAC_SIGNS if current.lower() in sign.lower()]
+
+async def autocomplete_hot_potato(interaction: discord.Interaction, current: str):
+    available_users = await get_hot_potato_available_users(interaction.user.id)
+    suggestions = []
+    for user_id in available_users:
+        user = interaction.guild.get_member(user_id)
+        if not user:
+            continue
+        if user and current.lower() in user.display_name.lower():
+            suggestions.append(discord.app_commands.Choice(name=f"{user.display_name} (@{str(user)})", value=str(user.id)))
+    return suggestions[:25]
 
 def setup_database():
     with sqlite3.connect("DailyGamesPosts.db") as conn:
@@ -182,27 +200,6 @@ def setup_database():
             cursor.execute('INSERT INTO latest_daily_message (date) VALUES (?)', (datetime.now().strftime("%Y-%m-%d"),))
         cursor.execute("INSERT OR IGNORE INTO hot_potato_parameters (parameter, value) VALUES ('next_guess_time', 0)")
         conn.commit()
-
-async def autocomplete_scream(interaction: discord.Interaction, current: str):
-    with open("screams.json", "r") as f:
-        screams = json.load(f)
-    result = [discord.app_commands.Choice(name=key, value=key) for key, row in screams.items() if current.lower() in key.lower()][:25]
-    del screams
-    return result
-
-async def autocomplete_horoscope(interaction: discord.Interaction, current: str):
-    return [discord.app_commands.Choice(name=sign.capitalize(), value=sign) for sign in ZODIAC_SIGNS if current.lower() in sign.lower()]
-
-async def autocomplete_hot_potato(interaction: discord.Interaction, current: str):
-    available_users = await get_hot_potato_available_users(interaction.user.id)
-    suggestions = []
-    for user_id in available_users:
-        user = interaction.guild.get_member(user_id)
-        if not user:
-            continue
-        if user and current.lower() in user.display_name.lower():
-            suggestions.append(discord.app_commands.Choice(name=f"{user.display_name} (@{str(user)})", value=str(user.id)))
-    return suggestions[:25]
 
 class ConfirmView(discord.ui.View):
     def __init__(self, user_id: int):
@@ -1412,7 +1409,7 @@ async def check_memory_status(client):
                 result += "\nLines that use the most memory:\n"
                 for stat in new_snapshot.compare_to(old_snapshot, "lineno")[:8]:
                     result += str(stat) + '\n'
-                print(result)
+                #print(result)
                 old_snapshot = new_snapshot
                 if memory_usage > 170:
                     await graceful_restart(client)
@@ -1661,14 +1658,6 @@ async def on_ready():
                 break
             await on_message(message)
         conn.commit()
-
-#    guildid = 666182291512623115 # test Server
-#    guildid = 1292147569908125816 # DailyGames Server
-#    guild = discord.Object(id=guildid) # Test server
-#    client.tree.copy_global_to(guild=guild)
-#    await client.tree.sync(guild=guild)
-#    print("Slash commands synced locally.")
-#    await client.tree.clear_commands(guild=discord.Object(id=guildid))
 
     await client.tree.sync()
     print("Slash commands synced globally.")
