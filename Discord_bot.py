@@ -19,7 +19,9 @@ import tracemalloc
 import gc
 import sys
 import json
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps, ImageEnhance
+import numpy as np
+from fontTools.ttLib import TTFont
 
 restarting = False
 counter_commanders = {}
@@ -1266,6 +1268,103 @@ class MyClient(discord.Client):
                 print(f"Error fetching Wikipedia article: {e}")
                 await interaction.response.send_message("Failed to fetch a random Wikipedia article. Please try again later.", ephemeral=True)
 
+        @self.tree.command(name="wanted", description="Create a wanted poster.")
+        @discord.app_commands.describe(user="The user to create a wanted poster for.")
+        @discord.app_commands.describe(crime="The crime the user committed.")
+        @discord.app_commands.describe(bounty="The bounty on the user's head.")
+        async def wanted(interaction: discord.Interaction, user: discord.Member, crime: str, bounty: str):
+            bounty = bounty.replace("\n", " ").strip()
+            crime = crime.replace("\n", " ").strip()
+            if len(bounty) > 15:
+                await interaction.response.send_message("The bounty text is too long. It can be no more than 15 characters.", ephemeral=True)
+                return
+            if len(crime) > 44:
+                await interaction.response.send_message("The crime text is too long. It can be no more than 60 characters.", ephemeral=True)
+                return
+            cmap = TTFont("Helldorado-eVrp.ttf").getBestCmap()
+            for char in set(crime + bounty):
+                if ord(char) not in cmap:
+                    await interaction.response.send_message(f"The character '{char}' is not supported by the font. Please use only supported characters.", ephemeral=True)
+                    return
+            def get_font(size, version='normal'):
+                if version == 'bounty':
+                    return ImageFont.truetype("Helldorado-eVrp.ttf", size)
+                else:
+                    return ImageFont.truetype("Nashville-z8w0.ttf", size)
+
+            try:
+                await interaction.response.defer()
+                width, height = 900, 1200
+                img = Image.new("RGB", (width, height), (218, 190, 143))
+                pixels = img.load()
+                for y in range(height):
+                    for x in range(width):
+                        noise = random.randint(-15, 15)
+                        r, g, b = (218 + noise, 190 + noise, 143 + noise)
+                        pixels[x, y] = (max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
+                draw = ImageDraw.Draw(img)
+                draw.rectangle((25, 25, width - 25, height - 25), outline=(85, 48, 27), width=12)
+                draw.rectangle((42, 42, width - 42, height - 42), outline=(120, 75, 40), width=3)
+                title_font = get_font(105)
+                title = "WANTED"
+                bbox = draw.textbbox((0, 0), title, font=title_font)
+                title_width = bbox[2] - bbox[0]
+                draw.text(((width - title_width) / 2, 65), title, fill=(65, 30, 18), font=title_font)
+                subtitle_font = get_font(38)
+                subtitle = "DEAD OR ALIVE"
+                bbox = draw.textbbox((0, 0), subtitle, font=subtitle_font)
+                draw.text(((width - (bbox[2] - bbox[0])) / 2, 180), subtitle, fill=(95, 38, 22), font=subtitle_font)
+
+                avatar_bytes = await user.display_avatar.with_size(512).read()
+                avatar = Image.open(BytesIO(avatar_bytes))
+                size = 480
+                avatar = ImageOps.fit(avatar.convert("RGB"), (size, size))
+                gray = ImageOps.grayscale(avatar)
+                inverted = ImageOps.invert(gray)
+                blurred = inverted.filter(ImageFilter.GaussianBlur(radius=12))
+                gray_array = np.asarray(gray, dtype=np.float32)
+                blur_array = np.asarray(blurred, dtype=np.float32)
+                sketch_array = np.minimum(255, gray_array * 255 / np.maximum(1, 255 - blur_array))
+                sketch = Image.fromarray(sketch_array.astype("uint8"))
+                sketch = ImageEnhance.Contrast(sketch).enhance(1.5)
+                sketch = ImageEnhance.Sharpness(sketch).enhance(2)
+                sketch = ImageOps.colorize(sketch, black=(55, 32, 20), white=(224, 199, 155))
+                y, x = np.ogrid[:size, :size]
+                distance = np.sqrt(((x - size / 2) / (size * 0.64)) ** 2 + ((y - size / 2) / (size * 0.64)) ** 2)
+                fade_start = 0.48
+                fade_end = 0.95
+                mask_array = np.clip((fade_end - distance) / (fade_end - fade_start), 0, 1) ** 3
+                mask = Image.fromarray((mask_array * 255).astype("uint8"))
+                mask = mask.filter(ImageFilter.GaussianBlur(radius=15))
+                sketch.putalpha(mask)
+                avatar_x = (width - 480) // 2
+                avatar_y = 265
+                img.paste(sketch, (avatar_x, avatar_y), sketch)
+                
+                name_font = get_font(52)
+                text_font = get_font(34)
+
+                def centered_text(text, y, font, fill=(65, 30, 18)):
+                    bbox = draw.textbbox((0, 0), text, font=font)
+                    text_width = bbox[2] - bbox[0]
+                    draw.text(((width - text_width) / 2, y), text, fill=fill, font=font)
+
+                centered_text(user.display_name[:25], 760, name_font)
+                centered_text("CRIME:", 840, text_font)
+                centered_text(crime, 880, get_font(27, 'bounty'))
+                centered_text("BOUNTY", 980, text_font, (100, 25, 15))
+                centered_text(bounty, 1030, get_font(75, 'bounty'))
+                centered_text("BY ORDER OF THE DAILYGAMES SHERIFF", 1120, get_font(23))
+                img = img.filter(ImageFilter.GaussianBlur(0.25))
+                output = BytesIO()
+                img.save(output, format="PNG")
+                output.seek(0)
+
+                file = discord.File(output, filename="wanted_poster.png")
+                await interaction.followup.send(file=file, content=f"{user.mention} is wanted!")
+            except Exception as e:
+                await interaction.followup.send(f"An error occurred while creating the wanted poster: {str(e)}")
+                
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
