@@ -53,6 +53,7 @@ ICAL_URL = os.getenv('ICAL_URL')
 API_NINJAS_KEY = os.getenv('API_NINJAS_KEY')
 HOT_POTATO_CHANNEL_ID = int(os.getenv('HOT_POTATO_CHANNEL_ID'))
 HOT_POTATO_COMMAND_ID = int(os.getenv('HOT_POTATO_COMMAND_ID'))
+CHECK_HOT_POTATO_MESSAGE = None
 ZODIAC_SIGNS = ["aries", "taurus", "gemini", "cancer", "leo", "virgo", "libra", "scorpio", "sagittarius", "capricorn", "aquarius", "pisces"]
 
 # Helpers functions
@@ -1168,6 +1169,13 @@ class MyClient(discord.Client):
                 else:
                     await interaction.response.send_message("Failed to fetch an activity. Please try again later.", ephemeral=True)
 
+        @self.tree.command(name="checkpotato", description="Check who has the potato and the time window where it'll explode.")
+        async def checkpotato(interaction: discord.Interaction):
+            if CHECK_HOT_POTATO_MESSAGE is None:
+                await interaction.response.send_message("There isn't a saved message for this.", ephemeral=True)
+                return
+            await interaction.response.send_message(CHECK_HOT_POTATO_MESSAGE, ephemeral=True)
+            
         @self.tree.command(name="passpotato", description="Pass the hot potato to another user.")
         @discord.app_commands.describe(user="The user to pass the hot potato to.")
         @discord.app_commands.autocomplete(user=autocomplete_hot_potato)
@@ -1702,7 +1710,8 @@ async def hot_potato(client):
                         thread = await client.fetch_channel(HOT_POTATO_CHANNEL_ID)
                         early_time = int((now + timedelta(seconds=60*60*10)).timestamp())
                         late_time = int((now + timedelta(seconds=60*60*20)).timestamp())
-                        message = await thread.send(f"<@{user}> has the hot potato! Pass it on to a new user using </passpotato:{HOT_POTATO_COMMAND_ID}> before it explodes! It will explode between <t:{early_time}:t> (<t:{early_time}:R>) and <t:{late_time}:t> (<t:{late_time}:R>).")
+                        CHECK_HOT_POTATO_MESSAGE = f"<@{user}> has the hot potato! Pass it on to a new user using </passpotato:{HOT_POTATO_COMMAND_ID}> before it explodes! It will explode between <t:{early_time}:t> (<t:{early_time}:R>) and <t:{late_time}:t> (<t:{late_time}:R>)."
+                        message = await thread.send(CHECK_HOT_POTATO_MESSAGE)
                         cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('message_id', ?)", (message.id,))
                         conn.commit()
                     elif end_time is not None and end_time[0] is not None and end_time[0] <= now.timestamp():
