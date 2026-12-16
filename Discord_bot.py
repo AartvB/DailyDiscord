@@ -1365,6 +1365,24 @@ class MyClient(discord.Client):
             except Exception as e:
                 await interaction.followup.send(f"An error occurred while creating the wanted poster: {str(e)}")
 
+        @self.tree.command(name="mostlikely", description="Who is most likely to do something?")
+        @discord.app_commands.describe(question="Who is the most likely to ...?")
+        async def mostlikely(interaction: discord.Interaction, question: str):
+            guild = interaction.guild
+            with sqlite3.connect("DailyGamesPosts.db") as conn:
+                cursor = conn.cursor()
+                forbidden_users = cursor.execute("SELECT userid FROM mention_settings WHERE mention_enabled=0").fetchall()
+                forbidden_user_ids = [user_id for (user_id,) in forbidden_users]
+            members = [member for member in guild.members if not member.bot and member.id not in forbidden_user_ids]
+            if not members:
+                await interaction.response.send_message("No members found in the server.")
+                return
+            random.seed(question.lower())
+            selected_member = random.choice(members)
+            random.seed()
+            response_message = f"The most likely person to {question} is {selected_member.mention}."
+            await interaction.response.send_message(response_message)
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
