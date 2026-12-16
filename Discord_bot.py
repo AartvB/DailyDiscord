@@ -1364,7 +1364,7 @@ class MyClient(discord.Client):
                 await interaction.followup.send(file=file, content=f"{user.mention} is wanted!")
             except Exception as e:
                 await interaction.followup.send(f"An error occurred while creating the wanted poster: {str(e)}")
-                
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
@@ -1510,7 +1510,7 @@ async def check_memory_status(client):
                     result += str(stat) + '\n'
                 #print(result)
                 old_snapshot = new_snapshot
-                if memory_usage > 170:
+                if memory_usage > 185:
                     await graceful_restart(client)
                     return
         except Exception as e:
