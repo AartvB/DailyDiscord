@@ -22,6 +22,8 @@ import json
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps, ImageEnhance
 import numpy as np
 from fontTools.ttLib import TTFont
+import geonamescache
+import pycountry
 
 restarting = False
 counter_commanders = {}
@@ -1382,6 +1384,14 @@ class MyClient(discord.Client):
             random.seed()
             response_message = f"The most likely person to {question} is {selected_member.mention}."
             await interaction.response.send_message(response_message)
+
+        @self.tree.command(name="whattimeisit", description="What time is it?")
+        async def whattimeisit(interaction: discord.Interaction):
+            gc = geonamescache.GeonamesCache()
+            city = random.choice(list(gc.get_cities().values()))
+            country = pycountry.countries.lookup(city["countrycode"])
+            current_time = datetime.now(ZoneInfo(city["timezone"]))
+            await interaction.response.send_message(f"The current time in {city["name"]}, {country.name} ({country.flag}) is {current_time.strftime('%H:%M:%S')}")
 
 async def background_task(client):
     await client.wait_until_ready()
