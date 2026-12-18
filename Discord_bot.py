@@ -1393,6 +1393,27 @@ class MyClient(discord.Client):
             current_time = datetime.now(ZoneInfo(city["timezone"]))
             await interaction.response.send_message(f"The current time in {city["name"]}, {country.name} ({country.flag}) is {current_time.strftime('%H:%M:%S')}")
 
+        @self.tree.command(name="stats", description="Generate stats for someone!")
+        @discord.app_commands.describe(user="The user to generate stats for")
+        async def stats(interaction: discord.Interaction, user: discord.User = None):
+            if user is None:
+                user = interaction.user
+            percentage_stats = ["Funnyness", "Main Character Energy", "Yap Level", "Delusion", "Cooking Skills", "Hygiene", "Grass Touching", "Productivity", "Diet Quality", "Survival Skills", "Criminal Potential", "Mental Stability", "Violence Level", "Sleep Deprivation", "Internet Addiction", "War Crime Potential", "Can Be Trusted With A Nuclear Weapon", "Chance of Losing A Fight To A Goose", "Chance of Being A Government Experiment", "Yapping Efficiency", "Attention Span", "Drama Attraction", "Overthinking", "Sarcasm Level", "Common Sense", "Navigation Skills", "Alarm Clock Resistance", "Procrastination Rate", "Spawn Rate", "Villain Origin Potential", "Skill Issue Multiplier", "Conspiracy Level", "Unemployment Energy", "Public Menace Rating"]
+            range_stats = {"Braincell Count": (0, 1000000), "IQ": (0, 200), "Daily Sleep Hours": (0, 20), "Showers Per Week": (0, 14), "Daily Screen Time (Hours)": (0, 24), "Daily Coffee Intake (Cups)": (0, 20), "Daily Exercise Minutes": (0, 180)}
+            all_stats = percentage_stats + list(range_stats.keys())
+            stats = random.sample(all_stats, 4)
+            embed = discord.Embed(title=f"Stats for {user.display_name}", color=discord.Color.blue())
+            for stat in stats:
+                random.seed(user.id + hash(stat))
+                if stat in range_stats:
+                    min_val, max_val = range_stats[stat]
+                    embed.add_field(name=stat, value=random.randint(min_val, max_val), inline=True)
+                else:
+                    embed.add_field(name=stat, value=f"{random.randint(0, 100)}%", inline=True)
+
+            random.seed()
+            await interaction.response.send_message(embed=embed)
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
