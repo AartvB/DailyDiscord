@@ -15,22 +15,17 @@ import requests
 from icalendar import Calendar
 from dailyrugby import DailyRugby
 import psutil
-import tracemalloc
-import gc
-import sys
 import json
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps, ImageEnhance
 import numpy as np
 from fontTools.ttLib import TTFont
 import geonamescache
 import pycountry
+import gc as garbage_collector
 
 restarting = False
 counter_commanders = {}
 process = psutil.Process(os.getpid())
-tracemalloc.start()
-global old_snapshot
-old_snapshot = tracemalloc.take_snapshot()
 
 AMSTERDAM_TZ = ZoneInfo("Europe/Amsterdam")
 UTC_TZ = ZoneInfo("UTC")
@@ -1387,11 +1382,22 @@ class MyClient(discord.Client):
 
         @self.tree.command(name="whattimeisit", description="What time is it?")
         async def whattimeisit(interaction: discord.Interaction):
-            gc = geonamescache.GeonamesCache()
-            city = random.choice(list(gc.get_cities().values()))
+            await interaction.response.defer()
+            
+            cache = geonamescache.GeonamesCache()
+            cities = cache.get_cities()
+            for i, candidate in enumerate(cities.values()):
+                if random.randrange(i + 1) == 0:
+                    city = candidate
             country = pycountry.countries.lookup(city["countrycode"])
             current_time = datetime.now(ZoneInfo(city["timezone"]))
-            await interaction.response.send_message(f"The current time in {city["name"]}, {country.name} ({country.flag}) is {current_time.strftime('%H:%M:%S')}")
+            await interaction.followup.send(f"The current time in {city['name']}, {country.name} ({country.flag}) is {current_time.strftime('%H:%M:%S')}")
+            del cities
+            del cache
+            del city
+            del candidate
+            del country
+            garbage_collector.collect()
 
         @self.tree.command(name="stats", description="Generate stats for someone!")
         @discord.app_commands.describe(user="The user to generate stats for")
@@ -1548,17 +1554,7 @@ async def check_memory_status(client):
         try:
             global restarting
             if not restarting:
-                global old_snapshot
-                new_snapshot = tracemalloc.take_snapshot()
                 memory_usage = process.memory_info().rss/1024/1024
-                result = f"RSS={memory_usage:.1f}MB with {len(asyncio.all_tasks())} tasks and {len(gc.get_objects())} objects."
-                thread = await client.fetch_channel(REPORT_STATUS_CHANNEL_ID)
-                await thread.send(result)
-                result += "\nLines that use the most memory:\n"
-                for stat in new_snapshot.compare_to(old_snapshot, "lineno")[:8]:
-                    result += str(stat) + '\n'
-                #print(result)
-                old_snapshot = new_snapshot
                 if memory_usage > 185:
                     await graceful_restart(client)
                     return
@@ -1817,6 +1813,8 @@ async def on_ready():
     print("These were all of the registered slash commands.")
 
     thread = await client.fetch_channel(REPORT_STATUS_CHANNEL_ID)
+    await thread.send(f"Bot has (re)started successfully.")
+    thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
     await thread.send(f"Bot has (re)started successfully.")
 
     print('Guilds the bot is in:')
