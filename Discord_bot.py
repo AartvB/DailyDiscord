@@ -50,6 +50,7 @@ ICAL_URL = os.getenv('ICAL_URL')
 API_NINJAS_KEY = os.getenv('API_NINJAS_KEY')
 HOT_POTATO_CHANNEL_ID = int(os.getenv('HOT_POTATO_CHANNEL_ID'))
 HOT_POTATO_COMMAND_ID = int(os.getenv('HOT_POTATO_COMMAND_ID'))
+NUMBER_GUESS_CHANNEL_ID = int(os.getenv('NUMBER_GUESS_CHANNEL_ID'))
 ZODIAC_SIGNS = ["aries", "taurus", "gemini", "cancer", "leo", "virgo", "libra", "scorpio", "sagittarius", "capricorn", "aquarius", "pisces"]
 
 # Helpers functions
@@ -89,6 +90,32 @@ async def get_wikipedia_languages():
         lang_name = value.get("localname", lang_code)
         languages[lang_name] = lang_code
     return languages
+
+def get_guess_message():
+    with sqlite3.connect("DailyGamesPosts.db") as conn:
+        cursor = conn.cursor()
+        guessed_numbers = [row[0] for row in cursor.execute("SELECT guess FROM number_guess_guesses").fetchall()]
+        guessed_numbers.sort()
+        guessed_numbers_str = ', '.join(str(num) for num in guessed_numbers)
+        if len(guessed_numbers) > 0:
+            guessed_numbers_str = '\n\nGuessed numbers: ' + guessed_numbers_str
+        now = datetime.now().timestamp()
+        guessers = cursor.execute("SELECT user_id, timestamp FROM number_guess_guesses WHERE timestamp >= ?", (now - 5*60,)).fetchall()
+        guessers_str = '\n'.join(f"<@{user_id}> can guess again <t:{int(timestamp+5*60)}:R>" for user_id, timestamp in guessers)
+        if len(guessers) > 0:
+            guessers_str = '\n\n' + guessers_str
+        start_number = cursor.execute("SELECT value FROM number_guess_parameters WHERE parameter='start_number'").fetchone()[0]
+        end_number = cursor.execute("SELECT value FROM number_guess_parameters WHERE parameter='end_number'").fetchone()[0]
+        return f"Guess the number between {start_number} and {end_number}.{guessed_numbers_str}{guessers_str}"
+
+def get_guess_leaderboard():
+    with sqlite3.connect("DailyGamesPosts.db") as conn:
+        cursor = conn.cursor()
+        leaderboard = cursor.execute("SELECT user_id, COUNT(*) as correct_guesses FROM number_correct_guesses WHERE user_id IS NOT NULL GROUP BY user_id ORDER BY correct_guesses DESC").fetchall()
+        leaderboard_str = '\n'.join(f"<@{user_id}>: {correct_guesses} correct guesses" for user_id, correct_guesses in leaderboard)
+        if len(leaderboard) == 0:
+            return "No one has guessed the number correctly yet."
+        return f"Number Guess Leaderboard:\n{leaderboard_str}"
 
 # Autocomplete helpers
 async def autocomplete_subscribe_rugby_matches(interaction: discord.Interaction, current: str):
@@ -190,6 +217,9 @@ def setup_database():
         cursor.execute("CREATE TABLE IF NOT EXISTS hot_potato_parameters (parameter TEXT PRIMARY KEY, value INTEGER)")
         cursor.execute("CREATE TABLE IF NOT EXISTS hot_potato_active (user_id INTEGER PRIMARY KEY)")
         cursor.execute("CREATE TABLE IF NOT EXISTS hot_potato_winners (user_id INTEGER PRIMARY KEY, win_time INTEGER)")
+        cursor.execute("CREATE TABLE IF NOT EXISTS number_guess_parameters (parameter TEXT PRIMARY KEY, value INTEGER)")
+        cursor.execute("CREATE TABLE IF NOT EXISTS number_guess_guesses (user_id INTEGER, guess INTEGER, timestamp INTEGER)")
+        cursor.execute("CREATE TABLE IF NOT EXISTS number_correct_guesses (user_id INTEGER, guess INTEGER)")
         conn.commit()
         if (cursor.execute('SELECT COUNT(*) FROM currentmatch').fetchone()[0] == 0):
             cursor.execute('INSERT INTO currentmatch (matchname) VALUES (?)', ('Test',))
@@ -198,6 +228,7 @@ def setup_database():
         if (cursor.execute('SELECT COUNT(*) FROM latest_daily_message').fetchone()[0] == 0):
             cursor.execute('INSERT INTO latest_daily_message (date) VALUES (?)', (datetime.now().strftime("%Y-%m-%d"),))
         cursor.execute("INSERT OR IGNORE INTO hot_potato_parameters (parameter, value) VALUES ('next_guess_time', 0)")
+        cursor.execute("INSERT OR IGNORE INTO number_guess_parameters (parameter, value) VALUES ('next_guess_time', 0)")
         conn.commit()
 
 class ConfirmView(discord.ui.View):
@@ -244,6 +275,100 @@ class ConfirmView(discord.ui.View):
         await thread.send(f"<@{interaction.user.id}> cancelled time travel.")
         await interaction.response.edit_message(content="❌ Time travel cancelled.", embed=None, view=None)
 
+class GuessNumberView(discord.ui.View):
+    def __init__(self, thread):
+        super().__init__(timeout=60*60*24)
+        self.thread = thread
+
+    async def on_timeout(self):
+        for child in self.children:
+            child.disabled = True
+        with sqlite3.connect("DailyGamesPosts.db") as conn:
+            cursor = conn.cursor()
+            correct_number = cursor.execute("SELECT value FROM number_guess_parameters WHERE parameter='correct_number'").fetchone()[0]
+            cursor.execute("INSERT INTO number_correct_guesses (user_id, guess) VALUES (?, ?)", (None, correct_number))
+            conn.commit()
+            message_id = cursor.execute("SELECT value FROM number_guess_parameters WHERE parameter='message_id'").fetchone()[0]
+            message = await self.thread.fetch_message(message_id)
+            next_guess_timestamp = int((datetime.now() + timedelta(seconds=random.randint(10*60*60, 30*60*60))).timestamp())
+            cursor.execute("DELETE FROM number_guess_parameters")
+            cursor.execute("INSERT INTO number_guess_parameters (parameter, value) VALUES ('next_guess_time', ?)", (next_guess_timestamp,))
+            cursor.execute("DELETE FROM number_guess_guesses")
+            conn.commit()
+            await message.edit(content=f"Nobody guessed the number. The correct number was {correct_number}.\n\n"+get_guess_leaderboard(), view=None, allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label="Guess the number", style=discord.ButtonStyle.primary)
+    async def guess(self, interaction: discord.Interaction, button: discord.ui.Button):
+        latest_guess_time = None
+        with sqlite3.connect("DailyGamesPosts.db") as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT timestamp FROM number_guess_guesses WHERE user_id=? ORDER BY timestamp DESC LIMIT 1", (interaction.user.id,))
+            result = cursor.fetchone()
+            if result:
+                latest_guess_time = result[0]
+                now = datetime.now()
+                if latest_guess_time and (now - datetime.fromtimestamp(latest_guess_time)).total_seconds() < 60 * 5:
+                    await interaction.response.send_message("You can only guess once every 5 minutes!", ephemeral=True)
+                    return
+        await interaction.response.send_modal(GuessNumberModal(self))
+
+class GuessNumberModal(discord.ui.Modal):
+    def __init__(self, view):
+        super().__init__(title="Guess the Number")
+        self.view = view
+
+        with sqlite3.connect("DailyGamesPosts.db") as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT value FROM number_guess_parameters WHERE parameter='start_number'")
+            self.start_number = cursor.fetchone()[0]
+            cursor.execute("SELECT value FROM number_guess_parameters WHERE parameter='end_number'")
+            self.end_number = cursor.fetchone()[0]
+
+        self.guess = discord.ui.TextInput(
+            label=f"Guess the number ({self.start_number}-{self.end_number})",
+            placeholder="Enter your guess here",
+            style=discord.TextStyle.short,
+            required=True,
+            min_length=1,
+            max_length=3
+        )
+
+        self.add_item(self.guess)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            guess = int(self.guess.value)
+            with sqlite3.connect("DailyGamesPosts.db") as conn:
+                cursor = conn.cursor()
+                guessed_numbers = [row[0] for row in cursor.execute("SELECT guess FROM number_guess_guesses").fetchall()]
+                if guess in guessed_numbers:
+                    await interaction.response.send_message("This number has already been guessed! Please try a different number.", ephemeral=True)
+                    return
+                if self.start_number <= guess <= self.end_number:
+                    cursor.execute("INSERT INTO number_guess_guesses (user_id, guess, timestamp) VALUES (?, ?, ?)", (interaction.user.id, guess, int(datetime.now().timestamp())))
+                    conn.commit()
+                    correct_number = cursor.execute("SELECT value FROM number_guess_parameters WHERE parameter='correct_number'").fetchone()[0]
+                    message_id = cursor.execute("SELECT value FROM number_guess_parameters WHERE parameter='message_id'").fetchone()[0]
+                    thread = await interaction.client.fetch_channel(NUMBER_GUESS_CHANNEL_ID)
+                    message = await thread.fetch_message(message_id)
+                    if guess == correct_number:
+                        await interaction.response.send_message(f"Congratulations! You guessed the correct number: {correct_number}.", ephemeral=True)
+                        cursor.execute("INSERT INTO number_correct_guesses (user_id, guess) VALUES (?, ?)", (interaction.user.id, guess))
+                        cursor.execute("DELETE FROM number_guess_parameters")
+                        next_guess_timestamp = int((datetime.now() + timedelta(seconds=random.randint(10*60*60, 30*60*60))).timestamp())
+                        cursor.execute("INSERT INTO number_guess_parameters (parameter, value) VALUES ('next_guess_time', ?)", (next_guess_timestamp,))
+                        cursor.execute("DELETE FROM number_guess_guesses")
+                        conn.commit()
+                        await message.edit(content=f"The correct number was {correct_number}. Congratulations to {interaction.user.mention} for guessing it correctly!\n\n"+get_guess_leaderboard(), view=None, allowed_mentions=discord.AllowedMentions.none())
+                        self.view.stop()
+                    else:
+                        await interaction.response.send_message(f"Your guess of {guess} has been recorded. It is not the correct number. Please try again in 5 minutes.", ephemeral=True)
+                        await message.edit(content=get_guess_message(), allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    await interaction.response.send_message(f"Please enter a number between {self.start_number} and {self.end_number}.", ephemeral=True)
+        except ValueError:
+            await interaction.response.send_message("Please enter a valid number!", ephemeral=True)
+
 class MyClient(discord.Client):
     async def setup_hook(self):
         self.reddit = asyncpraw.Reddit('bot1')
@@ -258,6 +383,7 @@ class MyClient(discord.Client):
         self.xkcd_task = self.loop.create_task(send_latest_xkcd(self))
         self.memory_check = self.loop.create_task(check_memory_status(self))
         self.potato_task = self.loop.create_task(hot_potato(self))
+        self.number_guess_task = self.loop.create_task(start_guess_sequence(self))
         self.tree = discord.app_commands.CommandTree(self)
 
         async def interaction_check(interaction: discord.Interaction):
@@ -1777,6 +1903,46 @@ async def hot_potato(client):
             print(f"Error with hot potato: {e}")
             reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
             await reporting_thread.send(f"Error with hot potato: {e}")
+        await asyncio.sleep(60)
+
+async def start_guess_sequence(client):
+    await client.wait_until_ready()
+    while not client.is_closed():
+        try:
+            global restarting
+            if not restarting:
+                now = datetime.now()
+                with sqlite3.connect("DailyGamesPosts.db") as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT value FROM number_guess_parameters WHERE parameter='next_guess_time'")
+                    next_guess_time = cursor.fetchone()
+                    if next_guess_time[0] is None:
+                        message_id = cursor.execute("SELECT value FROM number_guess_parameters WHERE parameter='message_id'").fetchone()[0]
+                        if message_id:
+                            try:
+                                thread = await client.fetch_channel(NUMBER_GUESS_CHANNEL_ID)
+                                message = await thread.fetch_message(message_id)
+                                await message.edit(content=get_guess_message(), allowed_mentions=discord.AllowedMentions.none())
+                            except discord.NotFound:
+                                print(f"Message with ID {message_id[0]} not found. It may have been deleted.")
+                    elif next_guess_time[0] <= now.timestamp():
+                        start_number = random.randint(1, 939)
+                        n_numbers = random.randint(30, 60)
+                        end_number = start_number + n_numbers
+                        correct_number = random.randint(start_number, end_number)
+                        cursor.execute("DELETE FROM number_guess_parameters")
+                        cursor.execute("INSERT INTO number_guess_parameters (parameter, value) VALUES ('start_number', ?)", (start_number,))
+                        cursor.execute("INSERT INTO number_guess_parameters (parameter, value) VALUES ('end_number', ?)", (end_number,))
+                        cursor.execute("INSERT INTO number_guess_parameters (parameter, value) VALUES ('correct_number', ?)", (correct_number,))
+                        cursor.execute("INSERT INTO number_guess_parameters (parameter, value) VALUES ('next_guess_time', ?)", (None,))
+                        conn.commit()
+                        thread = await client.fetch_channel(NUMBER_GUESS_CHANNEL_ID)
+                        view = GuessNumberView(thread)
+                        message = await thread.send(get_guess_message(), view=view, allowed_mentions=discord.AllowedMentions.none())
+                        cursor.execute("INSERT INTO number_guess_parameters (parameter, value) VALUES ('message_id', ?)", (message.id,))
+                        conn.commit()
+        except Exception as e:
+            print(f"Error starting guess sequence: {e}")
         await asyncio.sleep(60)
 
 intents = discord.Intents.default()
