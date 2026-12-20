@@ -1352,13 +1352,21 @@ class MyClient(discord.Client):
                         return
                     earliest_time = int(earliest_time[0])
                     latest_time = int(latest_time[0])
+                    now = datetime.now().timestamp()
                     if next_guess_time is not None and next_guess_time[0] is not None:
-                        await interaction.response.send_message(f"The next hot potato will be given to a random player between <t:{earliest_time}:t> (<t:{earliest_time}:R>) and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False)
+                        if latest_time < now:
+                            await interaction.response.send_message(f"The next hot potato will be given to a random player within a few seconds.", ephemeral=False)
+                        elif earliest_time < now:
+                            await interaction.response.send_message(f"The next hot potato will be given to a random player between now and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False)
+                        else:
+                            await interaction.response.send_message(f"The next hot potato will be given to a random player between <t:{earliest_time}:t> (<t:{earliest_time}:R>) and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False)
                     elif end_time is not None and end_time[0] is not None:
                         cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='current_user'")
                         current_user = cursor.fetchone()
-                        if earliest_time < datetime.now().timestamp():
-                            await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode before <t:{end_time[0]}:t> (<t:{end_time[0]}:R>).", ephemeral=False, allow_mentions=discord.AllowedMentions(users=False))
+                        if latest_time < now:
+                            await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode within a few seconds.", ephemeral=False, allow_mentions=discord.AllowedMentions(users=False))
+                        elif earliest_time < now:
+                            await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode between now and <t:{end_time[0]}:t> (<t:{end_time[0]}:R>). The current explosion risk is {10*60*60/(latest_time - now):.2f} times as high as when the potato was first given.", ephemeral=False, allow_mentions=discord.AllowedMentions(users=False))
                         else:
                             await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode between <t:{earliest_time}:t> (<t:{earliest_time}:R>) and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False, allow_mentions=discord.AllowedMentions(users=False))
                     else:
@@ -1579,6 +1587,24 @@ class MyClient(discord.Client):
 
             random.seed()
             await interaction.response.send_message(embed=embed)
+
+        @self.tree.command(name="cat", description="Give me a cat!")
+        async def cat(interaction: discord.Interaction):
+            try:
+                response = requests.get("https://api.thecatapi.com/v1/images/search")
+                response.raise_for_status()
+                data = response.json()
+                if not data:
+                    await interaction.response.send_message("No cat image found.", ephemeral=True)
+                    return
+                cat_image_url = data[0]["url"]
+                cat_fact = requests.get("https://catfact.ninja/fact").json().get("fact", "Here's a cat for you!")
+                embed = discord.Embed(color=discord.Color.blue(), description=cat_fact)
+                embed.set_image(url=cat_image_url)
+                await interaction.response.send_message(embed=embed)
+            except requests.RequestException as e:
+                print(f"Error fetching cat image: {e}")
+                await interaction.response.send_message("Failed to fetch a cat image. Please try again later.", ephemeral=True)
 
 async def background_task(client):
     await client.wait_until_ready()
