@@ -1334,6 +1334,40 @@ class MyClient(discord.Client):
                 reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
                 await reporting_thread.send(f"Error with passing the hot potato: {e}")
 
+        @self.tree.command(name="checkpotato", description="What is the current status of the potato?")
+        async def checkpotato(interaction: discord.Interaction):
+            try:
+                with sqlite3.connect("DailyGamesPosts.db") as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='next_guess_time'")
+                    next_guess_time = cursor.fetchone()
+                    cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='earliest_time'")
+                    earliest_time = cursor.fetchone()
+                    cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='latest_time'")
+                    latest_time = cursor.fetchone()
+                    cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='end_time'")
+                    end_time = cursor.fetchone()
+                    if not earliest_time or not latest_time or not earliest_time[0] or not latest_time[0]:
+                        await interaction.response.send_message("I cannot give you the current status of the hot potato.", ephemeral=True)
+                        return
+                    earliest_time = int(earliest_time[0])
+                    latest_time = int(latest_time[0])
+                    if next_guess_time is not None and next_guess_time[0] is not None:
+                        await interaction.response.send_message(f"The next hot potato will be given to a random player between <t:{earliest_time}:t> (<t:{earliest_time}:R>) and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False)
+                    elif end_time is not None and end_time[0] is not None:
+                        cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='current_user'")
+                        current_user = cursor.fetchone()
+                        if earliest_time < datetime.now().timestamp():
+                            await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode before <t:{end_time[0]}:t> (<t:{end_time[0]}:R>).", ephemeral=False, allow_mentions=discord.AllowedMentions(users=False))
+                        else:
+                            await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode between <t:{earliest_time}:t> (<t:{earliest_time}:R>) and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False, allow_mentions=discord.AllowedMentions(users=False))
+                    else:
+                        await interaction.response.send_message("I cannot give you the current status of the hot potato.", ephemeral=True)
+            except Exception as e:
+                await interaction.response.send_message(f"An error occurred while checking the hot potato: {e}", ephemeral=True)
+                reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
+                await reporting_thread.send(f"Error with checking the hot potato: {e}")
+
         @self.tree.command(name="coinflip", description="Flip a coin")
         async def coinflip(interaction: discord.Interaction):
             rand_value = random.random()
@@ -1857,6 +1891,8 @@ async def hot_potato(client):
                         late_time = int((now + timedelta(seconds=60*60*20)).timestamp())
                         message = await thread.send(f"<@{user}> has the hot potato! Pass it on to a new user using </passpotato:{HOT_POTATO_COMMAND_ID}> before it explodes! It will explode between <t:{early_time}:t> (<t:{early_time}:R>) and <t:{late_time}:t> (<t:{late_time}:R>).")
                         cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('message_id', ?)", (message.id,))
+                        cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('earliest_time', ?)", (early_time,))
+                        cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('latest_time', ?)", (late_time,))
                         conn.commit()
                     elif end_time is not None and end_time[0] is not None and end_time[0] <= now.timestamp():
                         cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='current_user'")
@@ -1899,6 +1935,9 @@ async def hot_potato(client):
                         early_time = int((now + timedelta(seconds=60*60*10)).timestamp())
                         late_time = int((now + timedelta(seconds=60*60*20)).timestamp())
                         await thread.send(f"The next potato will be given to a random player between <t:{early_time}:t> (<t:{early_time}:R>) and <t:{late_time}:t> (<t:{late_time}:R>).")
+                        cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('earliest_time', ?)", (early_time,))
+                        cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('latest_time', ?)", (late_time,))
+                        conn.commit()
         except Exception as e:
             print(f"Error with hot potato: {e}")
             reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
