@@ -341,6 +341,17 @@ class GuessNumberModal(discord.ui.Modal):
             guess = int(self.guess.value)
             with sqlite3.connect("DailyGamesPosts.db") as conn:
                 cursor = conn.cursor()
+
+                latest_guess_time = None
+                cursor.execute("SELECT timestamp FROM number_guess_guesses WHERE user_id=? ORDER BY timestamp DESC LIMIT 1", (interaction.user.id,))
+                result = cursor.fetchone()
+                if result:
+                    latest_guess_time = result[0]
+                    now = datetime.now()
+                    if latest_guess_time and (now - datetime.fromtimestamp(latest_guess_time)).total_seconds() < 60 * 5:
+                        await interaction.response.send_message("You can only guess once every 5 minutes!", ephemeral=True)
+                        return
+                    
                 guessed_numbers = [row[0] for row in cursor.execute("SELECT guess FROM number_guess_guesses").fetchall()]
                 if guess in guessed_numbers:
                     await interaction.response.send_message("This number has already been guessed! Please try a different number.", ephemeral=True)
