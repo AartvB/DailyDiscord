@@ -776,6 +776,7 @@ class MyClient(discord.Client):
                     text = f"Scream if you love\n{subject.replace('\n',' ')}"
                 else:
                     await interaction.response.send_message(f"Sorry <@{interaction.user.id}>, the thing you love can be at most 27 characters long.", ephemeral=True)
+                    return
                 await interaction.response.defer(thinking=True)
 
                 font_size_original = 30
