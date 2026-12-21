@@ -1606,6 +1606,12 @@ class MyClient(discord.Client):
                 print(f"Error fetching cat image: {e}")
                 await interaction.response.send_message("Failed to fetch a cat image. Please try again later.", ephemeral=True)
 
+        @self.tree.context_menu(name="Vibe check")
+        async def vibecheck(interaction: discord.Interaction, message: discord.Message,):
+            message_id = message.id
+            vibe_score = (message_id % 101)
+            await interaction.response.send_message(f"The vibe score for [this]({message.jump_url}) message is: {vibe_score}%")
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
