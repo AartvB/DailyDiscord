@@ -1366,7 +1366,7 @@ class MyClient(discord.Client):
                         if latest_time < now:
                             await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode within a few seconds.", ephemeral=False, allowed_mentions=discord.AllowedMentions(users=False))
                         elif earliest_time < now:
-                            await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode between now and <t:{end_time[0]}:t> (<t:{end_time[0]}:R>). The current explosion risk is {10*60*60/(latest_time - now):.2f} times as high as when the potato was first given.", ephemeral=False, allowed_mentions=discord.AllowedMentions(users=False))
+                            await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode between now and <t:{latest_time}:t> (<t:{latest_time}:R>). The current explosion risk is {10*60*60/(latest_time - now):.2f} times as high as when the potato was first given.", ephemeral=False, allowed_mentions=discord.AllowedMentions(users=False))
                         else:
                             await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode between <t:{earliest_time}:t> (<t:{earliest_time}:R>) and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False, allowed_mentions=discord.AllowedMentions(users=False))
                     else:
