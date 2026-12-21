@@ -981,6 +981,7 @@ class MyClient(discord.Client):
 
         @self.tree.command(name="detectad", description="Let me know when you found a reddit post containing an advertisement")
         @discord.app_commands.describe(post_link="The link to the reddit post containing the advertisement")
+        @discord.app_commands.checks.has_role(HUMAN_OVERLORD_ROLE_ID)
         async def detectad(interaction: discord.Interaction, post_link: str):
             match = re.search(r'reddit\.com/r/dailygames/comments/([a-z0-9]+)', post_link)
             if not match:
