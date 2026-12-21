@@ -220,6 +220,7 @@ def setup_database():
         cursor.execute("CREATE TABLE IF NOT EXISTS number_guess_parameters (parameter TEXT PRIMARY KEY, value INTEGER)")
         cursor.execute("CREATE TABLE IF NOT EXISTS number_guess_guesses (user_id INTEGER, guess INTEGER, timestamp INTEGER)")
         cursor.execute("CREATE TABLE IF NOT EXISTS number_correct_guesses (user_id INTEGER, guess INTEGER)")
+        cursor.execute("CREATE TABLE IF NOT EXISTS potato_reactions (message_id INTEGER PRIMARY KEY)")
         conn.commit()
         if (cursor.execute('SELECT COUNT(*) FROM currentmatch').fetchone()[0] == 0):
             cursor.execute('INSERT INTO currentmatch (matchname) VALUES (?)', ('Test',))
@@ -2029,7 +2030,6 @@ async def on_ready():
     global WIKIPEDIA_LANGUAGES
     WIKIPEDIA_LANGUAGES = await get_wikipedia_languages()
 
-    ADVERTISEMENT_CHANNEL_ID = 666182291512623118
     advertisement_channel = await client.fetch_channel(ADVERTISEMENT_CHANNEL_ID)
     with sqlite3.connect("DailyGamesPosts.db") as conn:
         cursor = conn.cursor()
@@ -2037,7 +2037,19 @@ async def on_ready():
             message_stored = cursor.execute("SELECT COUNT(*) FROM advertisement_messages WHERE id = ?", (message.id,)).fetchone()[0] > 0
             if message_stored or message.created_at < datetime.now(UTC_TZ) - timedelta(days=4):
                 break
-            await on_message(message)
+            if message.author.id != client.user.id:
+                cursor.execute("INSERT OR IGNORE INTO advertisement_messages (id, author_id, content, timestamp) VALUES (?, ?, ?, ?)", (message.id, message.author.id, message.content, message.created_at))
+        conn.commit()
+
+    potato_channel = await client.fetch_channel(HOT_POTATO_CHANNEL_ID)
+    with sqlite3.connect("DailyGamesPosts.db") as conn:
+        cursor = conn.cursor()
+        async for message in potato_channel.history(limit=None):
+            message_stored = cursor.execute("SELECT COUNT(*) FROM potato_reactions WHERE message_id = ?", (message.id,)).fetchone()[0] > 0
+            if message_stored:
+                break
+            await message.add_reaction("🥔")
+            cursor.execute("INSERT INTO potato_reactions (message_id) VALUES (?)", (message.id,))
         conn.commit()
 
     await client.tree.sync()
@@ -2067,6 +2079,14 @@ async def on_message(message):
             cursor = conn.cursor()
             if message.author.id != client.user.id:
                 cursor.execute("INSERT OR IGNORE INTO advertisement_messages (id, author_id, content, timestamp) VALUES (?, ?, ?, ?)", (message.id, message.author.id, message.content, message.created_at))
+            conn.commit()
+    if message.channel.id == int(HOT_POTATO_CHANNEL_ID):
+        with sqlite3.connect("DailyGamesPosts.db") as conn:
+            cursor = conn.cursor()
+            has_reacted = cursor.execute("SELECT COUNT(*) FROM potato_reactions WHERE message_id = ?", (message.id,)).fetchone()[0] > 0
+            if not has_reacted:
+                await message.add_reaction("🥔")
+                cursor.execute("INSERT INTO potato_reactions (message_id) VALUES (?)", (message.id,))
             conn.commit()
 
 @client.event
