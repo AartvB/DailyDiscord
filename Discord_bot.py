@@ -1626,6 +1626,15 @@ class MyClient(discord.Client):
             vibe_score = (message_id % 101)
             await interaction.response.send_message(f"The vibe score for [this]({message.jump_url}) message is: {vibe_score}%")
 
+        @self.tree.command(name="scream", description="Scream!")
+        @discord.app_commands.describe(message="The message to scream")
+        async def scream(interaction: discord.Interaction, message: str):
+            result = f"**{re.sub(r'\*\*(.*?)\*\*', r'\1', message).upper()}**"
+            if len(result) > 2000:
+                await interaction.response.send_message("Message is too long.", ephemeral=True)
+                return
+            await interaction.response.send_message(result, ephemeral=False)
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
