@@ -1635,6 +1635,20 @@ class MyClient(discord.Client):
                 return
             await interaction.response.send_message(result, ephemeral=False)
 
+        @self.tree.command(name="fact", description="Give me a useless fact!")
+        async def fact(interaction: discord.Interaction):
+            try:
+                response = requests.get("https://uselessfacts.jsph.pl/api/v2/facts/random?language=en")
+                response.raise_for_status()
+                data = response.json()
+                if not data:
+                    await interaction.response.send_message("No useless fact found.", ephemeral=True)
+                    return
+                await interaction.response.send_message(data["text"])
+            except requests.RequestException as e:
+                print(f"Error fetching useless fact: {e}")
+                await interaction.response.send_message("Failed to fetch a useless fact. Please try again later.", ephemeral=True)
+
 async def background_task(client):
     await client.wait_until_ready()
     while not client.is_closed():
