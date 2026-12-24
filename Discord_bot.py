@@ -1725,8 +1725,19 @@ class MyClient(discord.Client):
                 if not achievements:
                     await command_error(interaction, "No achievements found.", report=False, report_to_user_type='followup')
                     return
-                achievement_list = "\n".join([f"- {achievement} ({await AM.count_users_with_achievement(achievement)} user{'' if await AM.count_users_with_achievement(achievement) == 1 else 's'})" for achievement in achievements])
-                await command_result(interaction, f"{len(achievements)} achievements found, {await AM.get_number_of_achievements_not_found()} not found.\nTop achievements:\n{achievement_list}", ephemeral=False, report_to_user_type='followup')
+                messages = []
+                current_message = f"{len(achievements)} achievements found, {await AM.get_number_of_achievements_not_found()} not found.\nTop achievements:\n"
+                for achievement in achievements:
+                    count = counts[achievement]
+                    current_message += f"- {achievement} ({count} user{'' if count == 1 else 's'})\n"
+                    if len(current_message) > 1900:
+                        messages.append(current_message)
+                        current_message = ""
+                if current_message:
+                    messages.append(current_message)
+                await command_result(interaction, messages[0], ephemeral=False, report_to_user_type='followup')
+                for message in messages[1:]:
+                    await interaction.channel.send(message)
             else:
                 users = await AM.get_users_with_achievements()
                 counts = {user: len(await AM.get_user_achievements(user)) for user in users}
