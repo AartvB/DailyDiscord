@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import requests
 from icalendar import Calendar
 from dailyrugby import DailyRugby
+from achievements import AchievementManager
 import psutil
 import json
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps, ImageEnhance
@@ -22,6 +23,8 @@ from fontTools.ttLib import TTFont
 import geonamescache
 import pycountry
 import gc as garbage_collector
+from functools import wraps
+import inspect
 
 restarting = False
 counter_commanders = {}
@@ -39,6 +42,7 @@ DAILY_DATE_CHANNEL_ID = os.getenv('DAILY_DATE_CHANNEL_ID')
 TEST_CHANNEL_ID = os.getenv('TEST_CHANNEL_ID')
 REPORT_ACTIONS_CHANNEL_ID = os.getenv('REPORT_ACTIONS_CHANNEL_ID')
 REPORT_STATUS_CHANNEL_ID = os.getenv('REPORT_STATUS_CHANNEL_ID')
+REPORT_ACHIEVEMENTS_CHANNEL_ID = int(os.getenv('REPORT_ACHIEVEMENTS_CHANNEL_ID'))
 ADVERTISEMENT_CHANNEL_ID = os.getenv('ADVERTISEMENT_CHANNEL_ID')
 COUNT_CHANNEL_ID = int(os.getenv('COUNT_CHANNEL_ID'))
 DAILY_XKCD_CHANNEL_ID = int(os.getenv('DAILY_XKCD_CHANNEL_ID'))
@@ -116,6 +120,48 @@ def get_guess_leaderboard():
         if len(leaderboard) == 0:
             return "No one has guessed the number correctly yet."
         return f"Number Guess Leaderboard:\n{leaderboard_str}"
+
+async def command_error(interaction: discord.Interaction, error_message: str, report=True, report_to_user_type='response', message_to_edit=None):
+    if interaction.guild is not None and interaction.guild.id == DAILY_GAMES_ID:
+        await AM.on_command_error(interaction, error_message)
+    if report:
+        reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
+        await reporting_thread.send(f"Error with command /{interaction.command.name}. User {interaction.user.mention} tried to use it but an error occurred: {error_message}.")
+        print(f"Error with command /{interaction.command.name}. User {interaction.user.name} tried to use it but an error occurred: {error_message}.")
+    if report_to_user_type == 'response':
+        await interaction.response.send_message(error_message, ephemeral=True)
+    elif report_to_user_type == 'followup':
+        await interaction.followup.send(error_message, ephemeral=True)
+    elif report_to_user_type == 'edit':
+        if message_to_edit is None:
+            await reporting_thread.send(f"Error: Tried to edit a message but no message was provided. Error message: {error_message}.")
+            print(f"Error: Tried to edit a message but no message was provided. Error message: {error_message}.")            
+        else:
+            await message_to_edit.edit(content=error_message)
+
+async def task_error(task_name: str, error_message: str):
+    reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
+    await reporting_thread.send(f"Error with task {task_name}. An error occurred: {error_message}.")
+    print(f"Error with task {task_name}. An error occurred: {error_message}.")
+
+async def command_result(interaction: discord.Interaction, result: str, report_to_user_type='response', ephemeral=True, report=False, allowed_mentions=discord.AllowedMentions(users=True), embed=None, view=None, file=None, message_to_edit=None):
+    if interaction.guild is not None and interaction.guild.id == DAILY_GAMES_ID:
+        await AM.on_command_result(interaction, result)
+    if report:
+        reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
+        await reporting_thread.send(f"Command /{interaction.command.name} used by {interaction.user.mention}.")
+        await reporting_thread.send(f"Result: {result}.")
+    keyword_values = {k:v for k,v in {'embed':embed, 'view':view, 'file':file}.items() if v is not None}
+    if report_to_user_type == 'response':
+        await interaction.response.send_message(result, ephemeral=ephemeral, allowed_mentions=allowed_mentions, **keyword_values)
+    elif report_to_user_type == 'followup':
+        await interaction.followup.send(result, ephemeral=ephemeral, allowed_mentions=allowed_mentions, **keyword_values)
+    elif report_to_user_type == 'edit':
+        if message_to_edit is None:
+            await reporting_thread.send(f"Error: Tried to edit a message caused by command /{interaction.command.name} used by {interaction.user.mention} but no message was provided. Result: {result}.")
+            print(f"Error: Tried to edit a message caused by command /{interaction.command.name} used by {interaction.user.name} but no message was provided. Result: {result}.")
+        else:
+            await message_to_edit.edit(content=result)
 
 # Autocomplete helpers
 async def autocomplete_subscribe_rugby_matches(interaction: discord.Interaction, current: str):
@@ -195,6 +241,9 @@ async def autocomplete_hot_potato(interaction: discord.Interaction, current: str
         if user and current.lower() in user.display_name.lower():
             suggestions.append(discord.app_commands.Choice(name=f"{user.display_name} (@{str(user)})", value=str(user.id)))
     return suggestions[:25]
+
+async def achievement_descriptions_autocomplete(interaction: discord.Interaction, current: str):
+    return [discord.app_commands.Choice(name=name, value=name) for name in await AM.get_all_found_achievements() if current.lower() in name.lower()][:25]
 
 def setup_database():
     with sqlite3.connect("DailyGamesPosts.db") as conn:
@@ -381,6 +430,25 @@ class GuessNumberModal(discord.ui.Modal):
         except ValueError:
             await interaction.response.send_message("Please enter a valid number!", ephemeral=True)
 
+def achievement_command(func):
+    signature = inspect.signature(func)
+
+    @wraps(func)
+    async def wrapper(interaction: discord.Interaction, *args, **kwargs):
+        bound = signature.bind(interaction, *args, **kwargs)
+        bound.apply_defaults()
+
+        params = dict(bound.arguments)
+        params.pop("interaction", None)
+
+        if interaction.guild is not None and interaction.guild.id == DAILY_GAMES_ID:
+            await AM.on_calling_command(interaction, params)
+
+        return await func(interaction, *args, **kwargs)
+
+    wrapper.__signature__ = signature
+    return wrapper
+
 class MyClient(discord.Client):
     async def setup_hook(self):
         self.reddit = asyncpraw.Reddit('bot1')
@@ -396,12 +464,23 @@ class MyClient(discord.Client):
         self.memory_check = self.loop.create_task(check_memory_status(self))
         self.potato_task = self.loop.create_task(hot_potato(self))
         self.number_guess_task = self.loop.create_task(start_guess_sequence(self))
+        self.achievement_task = self.loop.create_task(background_achievement_task(self))
+
         self.tree = discord.app_commands.CommandTree(self)
+
+        original_command = self.tree.command
+        def command(*args, **kwargs):
+            def decorator(func):
+                return original_command(*args, **kwargs)(
+                    achievement_command(func)
+                )
+            return decorator
+        self.tree.command = command
 
         async def interaction_check(interaction: discord.Interaction):
             global restarting
             if restarting:
-                await interaction.response.send_message("Bot is restarting. Please try again in 30 seconds.", ephemeral=True)
+                await command_error(interaction, "The bot is currently restarting. Please try again in 15 seconds.", report=False)
                 return False
             return True
 
@@ -421,17 +500,14 @@ class MyClient(discord.Client):
                         message = f"Series '{text}' not found. Available series: {', '.join(series_rows)}"
                         if len(message) > 2000:
                             message = message[:1997] + "..."
-                        await interaction.response.send_message(message, ephemeral=True)
+                        await command_error(interaction, message, report=False)
                         return
                     actual_name = series_map[text.lower()]
                     cursor.execute("INSERT OR IGNORE INTO subscriptions (userid, seriesname, platform) VALUES (?, ?, 'discord')", (interaction.user.id, actual_name))
                     conn.commit()
-                    await interaction.response.send_message(f"You have subscribed to '{text}'.", ephemeral=True)
-                    thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                    await thread.send(f"<@{interaction.user.id}> subscribed to '{text}'.")
+                    await command_result(interaction, f"You have subscribed to '{text}'.", report=True)
             except Exception as e:
-                print(f"Error in subscribe: {e}")
-                await interaction.response.send_message(f"An error occurred while subscribing: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while subscribing: {e}.")
 
         @self.tree.command(name="unsubscribe", description="Unsubscribe from a DailyGame")
         @discord.app_commands.describe(text="The series to unsubscribe from")
@@ -445,16 +521,13 @@ class MyClient(discord.Client):
                     subs = [row[0] for row in cursor.fetchall()]
                     matching = next((s for s in subs if s.lower() == text.lower()), None)
                     if not matching:
-                        await interaction.response.send_message(f"You are not subscribed to '{text}'.", ephemeral=True)
+                        await command_error(interaction, f"You are not subscribed to '{text}'.", report=False)
                     else:
                         cursor.execute("DELETE FROM subscriptions WHERE userid = ? AND LOWER(seriesname) = LOWER(?) AND platform = 'discord'", (user_id, text))
                         conn.commit()
-                        await interaction.response.send_message(f"You have unsubscribed from '{text}'.", ephemeral=True)
-                        thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                        await thread.send(f"<@{interaction.user.id}> unsubscribed from '{text}'.")
+                        await command_result(interaction, f"You have unsubscribed from '{text}'.", report=True)
             except Exception as e:
-                print(f"Error in unsubscribe: {e}")
-                await interaction.response.send_message(f"An error occurred while unsubscribing: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while unsubscribing: {e}.")
 
         @self.tree.command(name="subscriptions", description="Show all DailyGames you are subscribed to")
         async def viewSubscriptions(interaction: discord.Interaction):
@@ -465,14 +538,11 @@ class MyClient(discord.Client):
                     cursor.execute("SELECT seriesname FROM subscriptions WHERE userid = ? AND platform = 'discord'", (user_id,))
                     subscriptions = [row[0] for row in cursor.fetchall()]
                     if subscriptions:
-                        await interaction.response.send_message(f"You are subscribed to: {', '.join(subscriptions)}", ephemeral=True)
+                        await command_result(interaction, f"You are subscribed to: {', '.join(subscriptions)}")
                     else:
-                        await interaction.response.send_message("You are not subscribed to any series.", ephemeral=True)
-                    thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                    await thread.send(f"<@{interaction.user.id}> viewed their subscriptions.")
+                        await command_result(interaction, "You are not subscribed to any series.")
             except Exception as e:
-                print(f"Error in viewSubscriptions: {e}")
-                await interaction.response.send_message(f"An error occurred while viewing subscriptions: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while viewing subscriptions: {e}.")
 
         @self.tree.command(name="rugbysubscribe", description="Subscribe to a rugby match or team")
         @discord.app_commands.describe(text="The match or team to subscribe to")
@@ -490,17 +560,14 @@ class MyClient(discord.Client):
                         match_rows2 = [row[0] for row in cursor2.fetchall()]
                         match_map = {name.lower(): name for name in match_rows2}
                         if text.lower() not in match_map:
-                            await interaction.response.send_message(f"Match or team '{text}' not found. Available matches: {', '.join(match_rows1 + match_rows2)}", ephemeral=True)
+                            await command_error(interaction, f"Match or team '{text}' not found. Available matches: {', '.join(match_rows1 + match_rows2)}", report=False)
                             return
                         cursor.execute("INSERT OR IGNORE INTO rugbymatchsubscriptions (userid, matchname) SELECT ?, matchname FROM rugbymatches WHERE matchname LIKE ?", (interaction.user.id, f"%{match_map[text.lower()]}%"))
                     cursor.execute("INSERT OR IGNORE INTO rugbymatchsubscriptions (userid, matchname) VALUES (?, ?)", (interaction.user.id, match_map[text.lower()]))
                     conn.commit()
-                    await interaction.response.send_message(f"You have subscribed to '{text}'.", ephemeral=True)
-                    thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                    await thread.send(f"<@{interaction.user.id}> subscribed to '{text}'.")
+                    await command_result(interaction, f"You have subscribed to '{text}'.", report=True)
             except Exception as e:
-                print(f"Error in rugbysubscribe: {e}")
-                await interaction.response.send_message(f"An error occurred while subscribing: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while subscribing: {e}.")
 
         @self.tree.command(name="rugbyunsubscribe", description="Unsubscribe from a rugby match or team")
         @discord.app_commands.describe(text="The match or team to unsubscribe from")
@@ -514,16 +581,13 @@ class MyClient(discord.Client):
                     subs = [row[0] for row in cursor.fetchall()]                    
                     matching = next((s for s in subs if s.lower() == text.lower()), None)
                     if not matching:
-                        await interaction.response.send_message(f"You are not subscribed to '{text}'.", ephemeral=True)
+                        await command_error(interaction, f"You are not subscribed to '{text}'.", report=False)
                     else:
                         cursor.execute("DELETE FROM rugbymatchsubscriptions WHERE userid = ? AND LOWER(matchname) = LOWER(?)", (user_id, text))
                         conn.commit()
-                        await interaction.response.send_message(f"You have unsubscribed from '{text}'.", ephemeral=True)
-                        thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                        await thread.send(f"<@{interaction.user.id}> unsubscribed from '{text}'.")
+                        await command_result(interaction, f"You have unsubscribed from '{text}'.", report=True)
             except Exception as e:
-                print(f"Error in rugbyunsubscribe: {e}")
-                await interaction.response.send_message(f"An error occurred while unsubscribing: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while unsubscribing: {e}.")
 
         @self.tree.command(name="getrugbydescription", description="Get the description of a rugby team")
         @discord.app_commands.describe(team="The team to get the description for")
@@ -535,29 +599,25 @@ class MyClient(discord.Client):
             try:
                 dr = DailyRugby()
                 if not dr.match_is_ongoing():
-                    await interaction.response.send_message("There is no ongoing match to get a description for.", ephemeral=True)
+                    await command_error(interaction, "There is no ongoing match to get a description for.", report=False)
                     return
 
                 teams = dr.cursor().execute("SELECT teamA, teamB FROM current_match_state").fetchone()
                 if team not in teams:
-                    await interaction.response.send_message(f"{team} is not playing in the current match.", ephemeral=True)
+                    await command_error(interaction, f"{team} is not playing in the current match.", report=False)
                     return
 
                 if number is not None:
                     player_numbers = [r[0] for r in dr.cursor().execute("SELECT number FROM players WHERE team = ?", (team,)).fetchall()]
                     if number not in player_numbers:
-                        await interaction.response.send_message(f"Player number {number} is not in the team {team}. Available player numbers: {', '.join(map(str, player_numbers))}", ephemeral=True)
+                        await command_error(interaction, f"Player number {number} is not in the team {team}. Available player numbers: {', '.join(map(str, player_numbers))}", report=False)
                         return
-                    await interaction.response.send_message(dr.get_player_description_long(team, number), ephemeral=private)
+                    await command_result(interaction, dr.get_player_description_long(team, number), ephemeral=private, report=True)
                 else:
-                    await interaction.response.send_message(dr.get_team_description(team, probabilities), ephemeral=private)
-
-                thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                await thread.send(f"<@{interaction.user.id}> requested the description for {team} (player number: {number if number else 'N/A'}, probabilities: {'Yes' if probabilities else 'No'}).")
+                    await command_result(interaction, dr.get_team_description(team, probabilities), ephemeral=private, report=True)
                 del dr
             except Exception as e:
-                print(f"Error in getrugbydescription: {e}")
-                await interaction.response.send_message(f"An error occurred while fetching the description: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while fetching the description: {e}.")
 
         @self.tree.command(name="cheer", description="Cheer for a rugby team")
         @discord.app_commands.describe(team="The team to cheer for")
@@ -566,20 +626,20 @@ class MyClient(discord.Client):
         async def cheer(interaction: discord.Interaction, team: str, yell: str = None):
             try:
                 if interaction.guild.id != DAILY_GAMES_ID:
-                    await interaction.response.send_message("You can only cheer from the official DailyDiscord server.", ephemeral=True)
+                    await command_error(interaction, "You can only cheer from the official DailyDiscord server.", report=False)
                     return
                 dr = DailyRugby()
                 if not dr.match_is_ongoing() or dr.cursor().execute("SELECT last_minute FROM current_match_state").fetchone()[0] == 79:
-                    await interaction.response.send_message("There is no ongoing match to cheer for.", ephemeral=True)
+                    await command_error(interaction, "There is no ongoing match to cheer for.", report=False)
                     return
 
                 if yell is not None and len(yell) > 1500:
-                    await interaction.response.send_message("Your yell is too long. Please limit it to 1500 characters.", ephemeral=True)
+                    await command_error(interaction, "Your yell is too long. Please limit it to 1500 characters.", report=False)
                     return
                 
                 teams = dr.cursor().execute("SELECT teamA, teamB FROM current_match_state").fetchone()
                 if team not in teams:
-                    await interaction.response.send_message(f"{team} is not playing in the current match.", ephemeral=True)
+                    await command_error(interaction, f"{team} is not playing in the current match.", report=False)
                     return
 
                 user_id = interaction.user.id
@@ -588,42 +648,39 @@ class MyClient(discord.Client):
                 bonus_cheers = (has_supporter_specialist) * 2
                 bonus_minutes = (has_supporter_specialist) * 1
                 if number_of_cheers >= 3 + bonus_cheers:
-                    await interaction.response.send_message(f"You have already cheered {3 + bonus_cheers} times, you can only cheer {3 + bonus_cheers} times per match.", ephemeral=True)
+                    await command_error(interaction, f"You have already cheered {3 + bonus_cheers} times, you can only cheer {3 + bonus_cheers} times per match.", report=False)
                     return
 
                 user_is_cheering = dr.cursor().execute("SELECT COUNT(minutes_left) FROM cheers WHERE user_id = ? AND minutes_left > 0", (user_id,)).fetchone()[0] > 0
                 if user_is_cheering:
-                    await interaction.response.send_message(f"You are still cheering, you can only cheer once per {'two' if bonus_minutes == 0 else 'three'} minutes.", ephemeral=True)
+                    await command_error(interaction, f"You are still cheering, you can only cheer once per {'two' if bonus_minutes == 0 else 'three'} minutes.", report=False)
                     return
                 
                 next_minute = dr.cursor().execute("SELECT last_minute FROM current_match_state").fetchone()[0] + 1
                 dr.cursor().execute("INSERT INTO cheers (user_id, minute, minutes_left, team, yell, strength) VALUES (?, ?, ?, ?, ?, ?)", (user_id, next_minute, 2 + bonus_minutes, team, yell, 1 + has_supporter_specialist))
                 dr.conn().commit()
-                await interaction.response.send_message(f"Your cheer for {team} has been scheduled! You have {3 + bonus_cheers - number_of_cheers - 1} cheer{'s' if 3 + bonus_cheers - number_of_cheers - 1 != 1 else ''} left.", ephemeral=True)
-                thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                await thread.send(f"<@{interaction.user.id}> cheered for {team}!")
+                await command_result(interaction, f"Your cheer for {team} has been scheduled! You have {3 + bonus_cheers - number_of_cheers - 1} cheer{'s' if 3 + bonus_cheers - number_of_cheers - 1 != 1 else ''} left.", ephemeral=True, report=True)
                 del dr
             except Exception as e:
-                print(f"Error in cheer: {e}")
-                await interaction.response.send_message(f"An error occurred while cheering: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while cheering: {e}.")
 
         @self.tree.command(name="rugbyrewind", description="Rewind one minute of the rugby match")
         async def rugbyrewind(interaction: discord.Interaction):
             try:
                 dr = DailyRugby()
                 if not dr.match_is_ongoing() or dr.cursor().execute("SELECT match_has_finished FROM current_match_state").fetchone()[0] == 1:
-                    await interaction.response.send_message("There is no ongoing match to rewind.", ephemeral=True)
+                    await command_error(interaction, "There is no ongoing match to rewind.", report=False)
                     return
 
                 user_id = interaction.user.id
                 has_active_time_specialist = 'time' in [s[0] for s in dr.cursor().execute('SELECT specialist FROM specialists WHERE discord_user_id = ? AND uses_left > 0', (user_id,)).fetchall()]
                 if not has_active_time_specialist:
-                    await interaction.response.send_message("You do not have a time specialist to rewind the match, or you have used all of your uses.", ephemeral=True)
+                    await command_error(interaction, "You do not have a time specialist to rewind the match, or you have used all of your uses.", report=False)
                     return
 
                 minute = dr.cursor().execute('SELECT last_minute FROM current_match_state').fetchone()[0]
                 if minute == -1:
-                    await interaction.response.send_message("There is no ongoing match to rewind.", ephemeral=True)
+                    await command_error(interaction, "There is no ongoing match to rewind.", report=False)
                     return
 
                 time_till = int(datetime.now().timestamp()) + 15
@@ -637,17 +694,11 @@ class MyClient(discord.Client):
                 )
 
                 view = ConfirmView(user_id=interaction.user.id)
-
-                await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
-
+                await command_result(interaction, "", embed=embed, view=view, report=True)
                 view.message = await interaction.original_response()
-
-                thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                await thread.send(f"<@{interaction.user.id}> started to activate a time specialist!")
                 del dr
             except Exception as e:
-                print(f"Error in rugbyrewind: {e}")
-                await interaction.response.send_message(f"An error occurred while requesting a rewind of the match: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while requesting a rewind of the match: {e}.")
 
         @self.tree.command(name="addseries", description="Add a new DailyGame to subscribe to")
         @discord.app_commands.describe(text="The name of the new series")
@@ -659,18 +710,15 @@ class MyClient(discord.Client):
                     cursor.execute("SELECT name FROM series WHERE LOWER(name) = LOWER(?)", (text,))
                     existing = cursor.fetchone()
                     if existing:
-                        await interaction.response.send_message(f"Series '{text}' already exists as '{existing[0]}'.", ephemeral=True)
+                        await command_error(interaction, f"Series '{text}' already exists as '{existing[0]}'.", report=False)
                     else:
                         cursor.execute("INSERT INTO series (name) VALUES (?)", (text,))
                         conn.commit()
-                        await interaction.response.send_message(f"Users can now subscribe to series '{text}'.", ephemeral=True)
+                        await command_result(interaction, f"Users can now subscribe to series '{text}'.", report=True)
                         thread = await client.fetch_channel(NEW_POST_CHANNEL_ID)
                         await thread.send(f"It is now possible to subscribe to the series named {text}!")
-                    thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                    await thread.send(f"<@{interaction.user.id}> added a new series: '{text}'.")
             except Exception as e:
-                print(f"Error in addSeries: {e}")
-                await interaction.response.send_message(f"An error occurred while adding the series: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while adding the series: {e}.")
 
         @self.tree.command(name="renameseries", description="Rename a DailyGame")
         @discord.app_commands.describe(old_name="The current name of the series", new_name="The new name for the series")
@@ -686,26 +734,23 @@ class MyClient(discord.Client):
                     if old_row:
                         old_name = old_row[0]
                     if not old_exists:
-                        await interaction.response.send_message(f"Series '{old_name}' not found.", ephemeral=True)
+                        await command_error(interaction, f"Series '{old_name}' not found.", report=False)
                     else:
                         cursor.execute("SELECT name FROM series WHERE LOWER(name) = LOWER(?)", (new_name,))
                         new_row = cursor.fetchone()
                         new_exists = new_row is not None
                         if new_exists and (new_row[0].lower() != old_name.lower()):
-                            await interaction.response.send_message(f"Series '{new_name}' already exists.", ephemeral=True)
+                            await command_error(interaction, f"Series '{new_name}' already exists.", report=False)
                         else:
                             cursor.execute("UPDATE series SET name = ? WHERE LOWER(name) = LOWER(?)", (new_name, old_name))
                             cursor.execute("UPDATE subscriptions SET seriesname = ? WHERE LOWER(seriesname) = LOWER(?)", (new_name, old_name))
                             cursor.execute("UPDATE posts SET seriesname = ? WHERE LOWER(seriesname) = LOWER(?)", (new_name, old_name))
                             conn.commit()
-                            await interaction.response.send_message(f"You renamed Series '{old_name}' to '{new_name}'.", ephemeral=True)
+                            await command_result(interaction, f"You renamed Series '{old_name}' to '{new_name}'.", report=True)
                             thread = await client.fetch_channel(NEW_POST_CHANNEL_ID)
                             await thread.send(f"The series '{old_name}' has been renamed to '{new_name}'.")
-                            thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                            await thread.send(f"<@{interaction.user.id}> renamed series '{old_name}' to '{new_name}'.")
             except Exception as e:
-                print(f"Error in renameSeries: {e}")
-                await interaction.response.send_message(f"An error occurred while renaming the series: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while renaming the series: {e}.")
 
         @self.tree.command(name="addposttoseries", description="Add a post to a series if it was not correctly recognized")
         @discord.app_commands.describe(series_name="The name of the series to add the post to")
@@ -715,7 +760,7 @@ class MyClient(discord.Client):
         async def addposttoseries(interaction: discord.Interaction, series_name: str, reddit_link: str):
             match = re.search(r'comments/([a-z0-9]+)/', reddit_link)
             if not match:
-                await interaction.response.send_message("Invalid Reddit link format. Please provide a link to a DailyGames post.", ephemeral=True)
+                await command_error(interaction, "Invalid Reddit link format. Please provide a link to a DailyGames post.", report=False)
                 return
             postid = match.group(1)
 
@@ -732,14 +777,14 @@ class MyClient(discord.Client):
                     if post_exists and series_exists:
                         cursor.execute("UPDATE posts SET seriesname = ? WHERE id = ?",(series_name, postid))
                         conn.commit()
-                        await interaction.response.send_message(f"Post '{postid}' assigned to series '{series_name}'.", ephemeral=True)
+                        await command_result(interaction, f"Post '{postid}' assigned to series '{series_name}'.", report=True)
 
                         cursor.execute("SELECT userid FROM subscriptions WHERE LOWER(seriesname) = LOWER(?) AND platform = 'discord'", (series_name,))
                         user_ids = [int(row[0]) for row in cursor.fetchall()]
                         if (len(user_ids) > 0):
                             thread = await client.fetch_channel(NEW_POST_CHANNEL_ID)
                             # Find the original bot message about this post
-                            async for msg in thread.history(limit=50):
+                            async for msg in thread.history(limit=100):
                                 if postid in msg.content and msg.author == client.user:
                                     tags = [f"<@{uid}>" for uid in user_ids]
                                     reply = f"I first did not (correctly) recognize the series of this post, but I do recognize it now.\nIt is part of the series named {series_name}."
@@ -749,15 +794,12 @@ class MyClient(discord.Client):
                                     break
                     else:
                         if not post_exists:
-                            await interaction.response.send_message(f"Post with ID '{postid}' not found in the database.", ephemeral=True)
+                            await command_error(interaction, f"Post with ID '{postid}' not found in the database.", report=False)
                         if not series_exists:
-                            await interaction.response.send_message(f"Series '{series_name}' not found.", ephemeral=True)
+                            await command_error(interaction, f"Series '{series_name}' not found.", report=False)
                     conn.commit()
-                    thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                    await thread.send(f"<@{interaction.user.id}> added post '{postid}' to series '{series_name}'.")
             except Exception as e:
-                print(f"Error in addposttoseries: {e}")
-                await interaction.response.send_message(f"An error occurred while adding the post to the series: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while adding the post to the series: {e}.")
 
         @self.tree.command(name="screamifyoulove", description="Scream if you love something!")
         @discord.app_commands.describe(subject="What you love")
@@ -775,7 +817,7 @@ class MyClient(discord.Client):
                 elif len(subject) < 28:
                     text = f"Scream if you love\n{subject.replace('\n',' ')}"
                 else:
-                    await interaction.response.send_message(f"Sorry <@{interaction.user.id}>, the thing you love can be at most 27 characters long.", ephemeral=True)
+                    await command_error(interaction, f"Sorry <@{interaction.user.id}>, the thing you love can be at most 27 characters long.", report=False)
                     return
                 await interaction.response.defer(thinking=True)
 
@@ -837,19 +879,19 @@ class MyClient(discord.Client):
 
                 buffer.seek(0)
                 del screams
-                await interaction.followup.send(f"<@{interaction.user.id}> {'loves' if love else "doesn't love"} {subject}!", file=discord.File(buffer, filename="screamifyoulove.gif"))            
+                await command_result(interaction, f"<@{interaction.user.id}> {'loves' if love else "doesn't love"} {subject}!", file=discord.File(buffer, filename="screamifyoulove.gif"), report_to_user_type = 'followup', ephemeral=False)
                 return
             embed = discord.Embed()
             embed.set_image(url=screams[lower[subject.lower()]]["Love" if love else "Hate"])
             del screams
-            await interaction.response.send_message(f"<@{interaction.user.id}> {'loves' if love else "doesn't love"} {subject}!", embed=embed)
+            await command_result(interaction, f"<@{interaction.user.id}> {'loves' if love else "doesn't love"} {subject}!", embed=embed, ephemeral=False)
 
         @self.tree.command(name="punish", description="Punish a user!")
         @discord.app_commands.describe(user="The user to punish")
         @discord.app_commands.describe(reason="You want to punish them because ...")
         async def punish(interaction: discord.Interaction, user: discord.User, reason: str = None):
             if reason and len(reason) > 1500:
-                await interaction.response.send_message("Reason is too long. Please keep it under 1500 characters.", ephemeral=True)
+                await command_error(interaction, "Reason is too long. Please keep it under 1500 characters.", report=False)
                 return
             with open("punishments.json", "r") as f:
                 p = json.load(f)
@@ -889,7 +931,7 @@ class MyClient(discord.Client):
 
             punishment += "."
             del p
-            await interaction.response.send_message(punishment)
+            await command_result(interaction, punishment, ephemeral=False)
 
         @self.tree.command(name="slotmachine", description="Spin the slot machine!")
         async def slotmachine(interaction: discord.Interaction):
@@ -907,13 +949,13 @@ class MyClient(discord.Client):
             ]
         
             result = " ".join(random.choices(emojis, k=3))
-            await interaction.response.send_message(result)
+            await command_result(interaction, result, ephemeral=False)
 
         @self.tree.command(name='count', description='Count')
         async def count(interaction: discord.Interaction):
             channel_id = interaction.channel.id
             if channel_id != COUNT_CHANNEL_ID:
-                await interaction.response.send_message(f"This command can only be used in <#{COUNT_CHANNEL_ID}>.", ephemeral=True)
+                await command_error(interaction, f"This command can only be used in <#{COUNT_CHANNEL_ID}>.", report=False)
                 return
             with sqlite3.connect("DailyGamesPosts.db") as conn:
                 cursor = conn.cursor()
@@ -924,7 +966,7 @@ class MyClient(discord.Client):
                     latest_count = cursor.execute("SELECT userid, count FROM counts ORDER BY count DESC LIMIT 1").fetchone()
                     if latest_count:
                         if latest_count[0] == userid:
-                            await interaction.response.send_message(f"You were the last person to count, please wait for someone else to count.", ephemeral=True)
+                            await command_error(interaction, f"You were the last person to count, please wait for someone else to count.", report=False)
                             return
                         new_count = latest_count[1] + 1
                     else:
@@ -943,14 +985,14 @@ class MyClient(discord.Client):
                         comment = await interaction.channel.send(leaderboard_text, allowed_mentions=discord.AllowedMentions.none())
                         cursor.execute("INSERT INTO count_leaderboard (commentid) VALUES (?)", (comment.id,))
                         conn.commit()
-                    await interaction.response.send_message(new_count, ephemeral=False)
+                    await command_result(interaction, new_count, ephemeral=False)
                     return
-                await interaction.response.send_message("Failed to count after 8 attempts.", ephemeral=True)
+                await command_error(interaction, "Failed to count after 8 attempts.")
 
         @self.tree.command(name="restart", description="Restart the bot")
         @discord.app_commands.checks.has_role(BOTBOUWER_ROLE_ID)
         async def restart(interaction: discord.Interaction):
-            await interaction.response.send_message("Restarting the bot in 5 seconds.", ephemeral=True)
+            await command_result(interaction, "Restarting the bot in 5 seconds.", report=True)
             await graceful_restart(client)
             await client.close()
 
@@ -959,25 +1001,23 @@ class MyClient(discord.Client):
         async def removebotmessage(interaction: discord.Interaction, message: discord.Message,):
             try:
                 if message.author != client.user:
-                    await interaction.response.send_message("I can only delete my own messages.", ephemeral=True)
+                    await command_error(interaction, "I can only delete my own messages.", report=False)
                     return
                 await message.delete()
-                await interaction.response.send_message("Message deleted successfully.", ephemeral=True)
-                thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                await thread.send(f"<@{interaction.user.id}> deleted a bot message: {message.content}.")
+                await command_result(interaction, f"Message deleted successfully.\nContent: {message.content}", report=True)
             except Exception as e:
-                await interaction.response.send_message(f"Error deleting message: {e}", ephemeral=True)
+                await command_error(interaction, f"Error deleting message: {e}")
 
         @self.tree.command(name="talkasbot", description="Talk as the bot")
         @discord.app_commands.describe(message="The message to send as the bot")
         @discord.app_commands.checks.has_role(BOTBOUWER_ROLE_ID)
         async def talkasbot(interaction: discord.Interaction, message: str):
             if len(message) > 2000:
-                await interaction.response.send_message("Message is too long. Please keep it under 2000 characters.", ephemeral=True)
+                await command_error(interaction, "Message is too long. Please keep it under 2000 characters.", report=False)
                 return
             channel = interaction.channel
             await channel.send(message)
-            await interaction.response.send_message("Message sent as the bot.", ephemeral=True)
+            await command_result(interaction, "Message sent as the bot.", report=True)
 
         @self.tree.command(name="detectad", description="Let me know when you found a reddit post containing an advertisement")
         @discord.app_commands.describe(post_link="The link to the reddit post containing the advertisement")
@@ -985,7 +1025,7 @@ class MyClient(discord.Client):
         async def detectad(interaction: discord.Interaction, post_link: str):
             match = re.search(r'reddit\.com/r/dailygames/comments/([a-z0-9]+)', post_link)
             if not match:
-                await interaction.response.send_message("Invalid Reddit link format. Please provide a link to a DailyGames reddit post.", ephemeral=True)
+                await command_error(interaction, "Invalid Reddit link format. Please provide a link to a DailyGames reddit post.", report=False)
                 return
             postid = match.group(1)
 
@@ -997,10 +1037,10 @@ class MyClient(discord.Client):
                     cursor.execute("SELECT timestamp FROM latest_ad")
                     latest_ad_timestamp = cursor.fetchone()[0]
                     if post_time < latest_ad_timestamp:
-                        await interaction.response.send_message("This post is older than the latest advertisement I have recorded.", ephemeral=True)
+                        await command_error(interaction, "This post is older than the latest advertisement I have recorded.", report=False)
                         return
                     if post_time == latest_ad_timestamp:
-                        await interaction.response.send_message("This post was already reported as an advertisement.", ephemeral=True)
+                        await command_error(interaction, "This post was already reported as an advertisement.", report=False)
                         return
                     cursor.execute("UPDATE latest_ad SET timestamp = ?", (post_time,))
                     cursor.execute("DELETE FROM advertisement_messages WHERE timestamp < ?", (datetime.now(UTC_TZ) - timedelta(days=4),))
@@ -1009,12 +1049,9 @@ class MyClient(discord.Client):
                 delta_since_post = int(time.time() - post_time); days_since_post, rem_since_post = divmod(delta_since_post, 24 * 60 * 60); hours_since_post, rem_since_post = divmod(rem_since_post, 60 * 60); minutes_since_post, seconds_since_post = divmod(rem_since_post, 60)
                 thread = await self.fetch_channel(ADVERTISEMENT_CHANNEL_ID)
                 await thread.send(f"A new advertisement was posted on r/dailygames {int(days_since_post)} days, {int(hours_since_post)} hours, {int(minutes_since_post)} minutes, and {int(seconds_since_post)} seconds ago. It has been {int(days)} days, {int(hours)} hours, {int(minutes)} minutes, and {int(seconds)} seconds since the last one.")
-                await interaction.response.send_message(f"Thank you for reporting the advertisement. I have recorded it and notified the appropriate channel.", ephemeral=True)
-                thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                await thread.send(f"<@{interaction.user.id}> reported a new advertisement: {post_link}.")
+                await command_result(interaction, f"Thank you for reporting the [advertisement]({post_link}). I have recorded it and notified the appropriate channel.", report=True)
             except Exception as e:
-                print(f"Error in detectad: {e}")
-                await interaction.response.send_message(f"An error occurred while processing the advertisement: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while processing the advertisement: {e}.")
 
         @self.tree.command(name="mentionsettings", description="Set your mention settings for bot games")
         @discord.app_commands.describe(mention="Participate in bot game mentions or not")
@@ -1026,12 +1063,9 @@ class MyClient(discord.Client):
                     if not mention:
                         cursor.execute("DELETE FROM hot_potato_active WHERE user_id = ?", (interaction.user.id,))
                     conn.commit()
-                await interaction.response.send_message(f"Your mention settings have been updated to {'participate' if mention else 'not participate'} in bot game mentions.", ephemeral=True)
-                thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                await thread.send(f"<@{interaction.user.id}> updated their mention settings to {'participate' if mention else 'not participate'} in bot game mentions.")
+                await command_result(interaction, f"Your mention settings have been updated to {'participate' if mention else 'not participate'} in bot game mentions.", report=True)
             except Exception as e:
-                print(f"Error in mentionsettings: {e}")
-                await interaction.response.send_message(f"An error occurred while updating your mention settings: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while updating your mention settings: {e}.")
 
         @self.tree.command(name="getsecretsanta", description="Who is your secret santa?")
         async def getsecretsanta(interaction: discord.Interaction):
@@ -1042,19 +1076,18 @@ class MyClient(discord.Client):
                     result = cursor.fetchone()
                     if result:
                         secret_santa_id = result[0]
-                        await interaction.response.send_message(f"Your secret santa is <@{secret_santa_id}>.", ephemeral=True)
+                        await command_result(interaction, f"Your secret santa is <@{secret_santa_id}>.")
                     else:
-                        await interaction.response.send_message("You do not have a secret santa assigned.", ephemeral=True)
+                        await command_error(interaction, "You do not have a secret santa assigned.")
             except Exception as e:
-                print(f"Error in getsecretsanta: {e}")
-                await interaction.response.send_message(f"An error occurred while fetching your secret santa: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while fetching your secret santa: {e}.")
 
         @self.tree.command(name="splittext", description="Increase the Discord character limit by up to 300%!")
         @discord.app_commands.describe(text="The text to split")
         async def splittext(interaction: discord.Interaction, text: str):
             text = f"<@{interaction.user.id}> says: {text}"
             if len(text) <= 2000:
-                await interaction.response.send_message(text)
+                await command_result(interaction, text, ephemeral=False)
             else:
                 chunks = []
                 while len(text) > 2000:
@@ -1069,7 +1102,7 @@ class MyClient(discord.Client):
                     chunks.append(text)
                 for i, chunk in enumerate(chunks, start=1):
                     if i == 1:
-                        await interaction.response.send_message(chunk)
+                        await command_result(interaction, chunk, ephemeral=False)
                     else:
                         await interaction.channel.send(chunk)
 
@@ -1096,9 +1129,9 @@ class MyClient(discord.Client):
                 
                 weather_summary = f"{condition}, Temp: {temperatureF:.1f} ºF/{temperatureC:.1f} ºC, Wind: {wind_speed_description} ({wind_speed_mph:.1f} mph/{wind_speed_kmh:.1f} kmh)"
                 description = f"**Next Rocket Launch:** A {organisation} {rocket_name} rocket will launch the {code} mission on <t:{timestamp}:F> (<t:{timestamp}:R>) from {takeoff_location}. Weather conditions at the launch site are expected to be: {weather_summary}."
-                await interaction.followup.send(description)
+                await command_result(interaction, description, report_to_user_type = 'followup', ephemeral=False)
             except requests.RequestException as e:
-                await interaction.followup.send(f"Error fetching rocket launch data: {e}")
+                await command_error(interaction, f"Error fetching rocket launch data: {e}", report_to_user_type = 'followup')
 
         @self.tree.command(name="roll", description="Roll dice")
         @discord.app_commands.describe(sides="The number of sides on the dice")
@@ -1106,24 +1139,23 @@ class MyClient(discord.Client):
         async def roll(interaction: discord.Interaction, sides: int = 6, number_of_dice: int = 1):
             try:
                 if sides < 1:
-                    await interaction.response.send_message("The number of sides must be at least 1.", ephemeral=True)
+                    await command_error(interaction, "The number of sides must be at least 1.", report=False)
                     return
                 if number_of_dice < 1:
-                    await interaction.response.send_message("The number of dice must be at least 1.", ephemeral=True)
+                    await command_error(interaction, "The number of dice must be at least 1.", report=False)
                     return
                 if number_of_dice > 20:
-                    await interaction.response.send_message("You can roll a maximum of 20 dice at once.", ephemeral=True)
+                    await command_error(interaction, "You can roll a maximum of 20 dice at once.", report=False)
                     return
                 results = [random.randint(1, sides) for _ in range(number_of_dice)]
                 if number_of_dice == 1:
                     result = results[0]
-                    await interaction.response.send_message(f"You rolled a {result} on a {sides}-sided dice.")
+                    await command_result(interaction, f"You rolled a {result} on a {sides}-sided dice.", ephemeral=False)
                 else:
                     results_str = ', '.join(str(r) for r in results)
-                    await interaction.response.send_message(f"You rolled {number_of_dice} dice with {sides} sides: {results_str}. Total: {sum(results)}")
+                    await command_result(interaction, f"You rolled {number_of_dice} dice with {sides} sides: {results_str}. Total: {sum(results)}", ephemeral=False)
             except Exception as e:
-                print(f"Error in roll command: {e}")
-                await interaction.response.send_message(f"An error occurred while rolling the dice: {e}.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while rolling the dice: {e}.", report=False)
 
         @self.tree.command(name="countmessages", description="Count the messages/reactions/substring occurrences in the server/channel before calling this command")
         @discord.app_commands.describe(channel="The channel to count in")
@@ -1137,14 +1169,14 @@ class MyClient(discord.Client):
         ])
         async def countmessages(interaction: discord.Interaction, channel: discord.TextChannel | discord.Thread | discord.VoiceChannel = None, user: discord.User = None, type: str = "Messages", keyword: str = None):
             if type == "Messages" and keyword:
-                await interaction.response.send_message(f"Keyword is not applicable when counting messages. Please leave the keyword field empty.", ephemeral=True)
+                await command_error(interaction, f"Keyword is not applicable when counting messages. Please leave the keyword field empty.", report=False)
                 return
             if (type == "Substring") and not keyword:
-                await interaction.response.send_message(f"Keyword is required when counting substrings. Please provide a keyword.", ephemeral=True)
+                await command_error(interaction, f"Keyword is required when counting substrings. Please provide a keyword.", report=False)
                 return
             global counter_commanders
             if counter_commanders.get(interaction.user.id, 0) == 2:
-                await interaction.response.send_message(f"You are already running 2 /countmessages commands. Please wait for one of them to finish before starting a new one.", ephemeral=True)
+                await command_error(interaction, f"You are already running 2 /countmessages commands. Please wait for one of them to finish before starting a new one.", report=False)
                 return
             counter_commanders[interaction.user.id] = counter_commanders.get(interaction.user.id, 0) + 1
             if channel:
@@ -1179,7 +1211,7 @@ class MyClient(discord.Client):
                         if total_checked % 500 == 0:
                             await progress_message.edit(content=f"<@{interaction.user.id}> is counting {type_str} in {channel_str}{by_str}: ⏳ Counted **{total:,}** {type_str} so far...")
                             if restarting:
-                                await progress_message.edit(content=f"<@{interaction.user.id}> is counting {type_str} in {channel_str}{by_str}: ⚠️ Bot is restarting, stopping the count at **{total:,}** {type_str}. Please try again after the bot has restarted.")
+                                await command_error(interaction, f"<@{interaction.user.id}> is counting {type_str} in {channel_str}{by_str}: ⚠️ Bot is restarting, stopping the count at **{total:,}** {type_str}. Please try again after the bot has restarted.", report_to_user_type='edit', message_to_edit=progress_message)
                                 return
                         if type.lower() == "messages":
                             if user:
@@ -1205,19 +1237,16 @@ class MyClient(discord.Client):
                                         total += reaction.count
 
                 channel_str = channel.mention if len(channels) == 1 else "The whole server"
-                await progress_message.edit(content=f"<@{interaction.user.id}> was counting {type_str} in {channel_str}{by_str}: **{total:,}** {type_str} found.",)
+                await command_result(interaction, f"<@{interaction.user.id}> was counting {type_str} in {channel_str}{by_str}: **{total:,}** {type_str} found.", report_to_user_type='edit', message_to_edit=progress_message)
                 counter_commanders[interaction.user.id] -= 1
             except Exception as e:
-                print(f"Error in countmessages: {e}")
-                await progress_message.edit(content=f"An error occurred while counting {type_str} in {channel_str}{by_str}: {e}.",)
+                await command_error(interaction, f"An error occurred while counting {type_str} in {channel_str}{by_str}: {e}.", report_to_user_type='edit', message_to_edit=progress_message)
                 counter_commanders[interaction.user.id] -= 1
                 return
 
         @self.tree.command(name="amionline", description="Am I online?")
         async def amionline(interaction: discord.Interaction):
-            await interaction.response.send_message(f"Yes {interaction.user.mention}, you are online!", ephemeral=True)
-            report_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-            await report_thread.send(f"<@{interaction.user.id}> checked if they are online.")
+            await command_result(interaction, f"Yes {interaction.user.mention}, you are online!", report=True)
 
         @self.tree.command(name="reverse", description="Reverse your text")
         @discord.app_commands.describe(text="The text to reverse")
@@ -1234,24 +1263,24 @@ class MyClient(discord.Client):
             result.reverse()
             reversed_text = ''.join(result)
             if len(reversed_text) > 2000:
-                await interaction.response.send_message("Reversed text is too long. Please keep it under 2000 characters.", ephemeral=True)
+                await command_error(interaction, "Reversed text is too long. Please keep it under 2000 characters.", report=False)
                 return
-            await interaction.response.send_message(reversed_text)
+            await command_result(interaction, reversed_text, ephemeral=False)
 
         @self.tree.command(name="horoscope", description="Get your daily horoscope")
         @discord.app_commands.autocomplete(sign=autocomplete_horoscope)
         async def horoscope(interaction: discord.Interaction, sign: str):
             if sign.lower() not in ZODIAC_SIGNS:
-                await interaction.response.send_message(f"Invalid zodiac sign. Please choose from: {', '.join(ZODIAC_SIGNS)}", ephemeral=True)
+                await command_error(interaction, f"Invalid zodiac sign. Please choose from: {', '.join(ZODIAC_SIGNS)}", report=False)
                 return
             try:
                 response = requests.get(f"https://freehoroscopeapi.com/api/v1/get-horoscope/daily?sign={sign.lower()}")
                 response.raise_for_status()
                 data = response.json()
                 horoscope_text = data['data']['horoscope']
-                await interaction.response.send_message(f"**{sign.capitalize()} Horoscope:** {horoscope_text}")
+                await command_result(interaction, f"**{sign.capitalize()} Horoscope:** {horoscope_text}", ephemeral=False)
             except requests.RequestException as e:
-                await interaction.response.send_message(f"Error fetching horoscope: {e}", ephemeral=True)
+                await command_error(interaction, f"Error fetching horoscope: {e}")
 
         @self.tree.command(name="imbored", description="Get an activity suggestion to do when you're bored")
         @discord.app_commands.describe(activitytype="Type of activity")
@@ -1297,13 +1326,13 @@ class MyClient(discord.Client):
                 accessibility = data['accessibility']
                 duration = data['duration']
                 kidFriendly = 'kid-friendly' if data['kidFriendly'] else 'not kid-friendly'
-                await interaction.response.send_message(f"You can {activity[0].lower()+activity[1:]}! You can do it with {participants} and has {accessibility[0].lower()+accessibility[1:]}. It takes a few {duration} and is {kidFriendly}.")
+                await command_result(interaction, f"You can {activity[0].lower()+activity[1:]}! You can do it with {participants} and has {accessibility[0].lower()+accessibility[1:]}. It takes a few {duration} and is {kidFriendly}.", ephemeral=False)
             except requests.RequestException as e:
                 print(f"Error fetching activity: {e}")
                 if str(e).startswith("404 Client Error: Not Found for url: "):
-                    await interaction.response.send_message(f"No activities found with the specified criteria (activity type: {activitytype}, participants: {participants}). Please try different options.", ephemeral=True)
+                    await command_error(interaction, f"No activities found with the specified criteria (activity type: {activitytype}, participants: {participants}). Please try different options.", report=False)
                 else:
-                    await interaction.response.send_message("Failed to fetch an activity. Please try again later.", ephemeral=True)
+                    await command_error(interaction, "Failed to fetch an activity. Please try again later.", report=False)
 
         @self.tree.command(name="passpotato", description="Pass the hot potato to another user.")
         @discord.app_commands.describe(user="The user to pass the hot potato to.")
@@ -1315,21 +1344,21 @@ class MyClient(discord.Client):
                     cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='current_user'")
                     current_user = cursor.fetchone()
                     if current_user is None or current_user[0] != interaction.user.id:
-                        await interaction.response.send_message("You don't have the hot potato!", ephemeral=True)
+                        await command_error(interaction, "You don't have the hot potato!", report=False)
                         return
 
                     user = interaction.guild.get_member(int(user))
                     if not user:
-                        await interaction.response.send_message("User not found in this server.", ephemeral=True)
+                        await command_error(interaction, "User not found in this server.", report=False)
                         return
                     
                     if user.id == interaction.user.id:
-                        await interaction.response.send_message("You cannot pass the hot potato to yourself!", ephemeral=True)
+                        await command_error(interaction, "You cannot pass the hot potato to yourself!", report=False)
                         return
 
                     available_users = await get_hot_potato_available_users(interaction.user.id)
                     if user.id not in available_users:
-                        await interaction.response.send_message(f"{user.mention} is not eligible to receive the hot potato.", ephemeral=True)
+                        await command_error(interaction, f"{user.mention} is not eligible to receive the hot potato.", report=False)
                         return
 
                     cursor.execute("UPDATE hot_potato_parameters SET value=? WHERE parameter='current_user'", (user.id,))
@@ -1338,15 +1367,12 @@ class MyClient(discord.Client):
                     thread = await client.fetch_channel(HOT_POTATO_CHANNEL_ID)
                     message_id = cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='message_id'").fetchone()
                     message = await thread.fetch_message(message_id[0])
-                    # await message.delete()
                     message = await thread.send(f"<@{interaction.user.id}> has given the hot potato to <@{user.id}>. Pass it on to a new user using </passpotato:{HOT_POTATO_COMMAND_ID}> before it explodes!")
                     cursor.execute("UPDATE hot_potato_parameters SET value=? WHERE parameter='message_id'", (message.id,))
                     conn.commit()
-                    await interaction.response.send_message(f"You have given the hot potato to <@{user.id}>.", ephemeral=True)
+                    await command_result(interaction, f"You have successfully passed the hot potato to <@{user.id}>.")
             except Exception as e:
-                await interaction.response.send_message(f"An error occurred while trying to pass the hot potato: {e}", ephemeral=True)
-                reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                await reporting_thread.send(f"Error with passing the hot potato: {e}")
+                await command_error(interaction, f"An error occurred while trying to pass the hot potato: {e}")
 
         @self.tree.command(name="checkpotato", description="What is the current status of the potato?")
         async def checkpotato(interaction: discord.Interaction):
@@ -1362,33 +1388,31 @@ class MyClient(discord.Client):
                     cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='end_time'")
                     end_time = cursor.fetchone()
                     if not earliest_time or not latest_time or not earliest_time[0] or not latest_time[0]:
-                        await interaction.response.send_message("I cannot give you the current status of the hot potato.", ephemeral=True)
+                        await command_error(interaction, "I cannot give you the current status of the hot potato.", report=False)
                         return
                     earliest_time = int(earliest_time[0])
                     latest_time = int(latest_time[0])
                     now = datetime.now().timestamp()
                     if next_guess_time is not None and next_guess_time[0] is not None:
                         if latest_time < now:
-                            await interaction.response.send_message(f"The next hot potato will be given to a random player within a few seconds.", ephemeral=False)
+                            await command_result(interaction, f"The next hot potato will be given to a random player within a few seconds.", ephemeral=False)
                         elif earliest_time < now:
-                            await interaction.response.send_message(f"The next hot potato will be given to a random player between now and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False)
+                            await command_result(interaction, f"The next hot potato will be given to a random player between now and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False)
                         else:
-                            await interaction.response.send_message(f"The next hot potato will be given to a random player between <t:{earliest_time}:t> (<t:{earliest_time}:R>) and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False)
+                            await command_result(interaction, f"The next hot potato will be given to a random player between <t:{earliest_time}:t> (<t:{earliest_time}:R>) and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False)
                     elif end_time is not None and end_time[0] is not None:
                         cursor.execute("SELECT value FROM hot_potato_parameters WHERE parameter='current_user'")
                         current_user = cursor.fetchone()
                         if latest_time < now:
-                            await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode within a few seconds.", ephemeral=False, allowed_mentions=discord.AllowedMentions(users=False))
+                            await command_result(interaction, f"<@{current_user[0]}> is currently holding the hot potato. It will explode within a few seconds.", ephemeral=False)
                         elif earliest_time < now:
-                            await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode between now and <t:{latest_time}:t> (<t:{latest_time}:R>). The current explosion risk is {10*60*60/(latest_time - now):.2f} times as high as when the potato was first given.", ephemeral=False, allowed_mentions=discord.AllowedMentions(users=False))
+                            await command_result(interaction, f"<@{current_user[0]}> is currently holding the hot potato. It will explode between now and <t:{latest_time}:t> (<t:{latest_time}:R>). The current explosion risk is {10*60*60/(latest_time - now):.2f} times as high as when the potato was first given.", ephemeral=False)
                         else:
-                            await interaction.response.send_message(f"<@{current_user[0]}> is currently holding the hot potato. It will explode between <t:{earliest_time}:t> (<t:{earliest_time}:R>) and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False, allowed_mentions=discord.AllowedMentions(users=False))
+                            await command_result(interaction, f"<@{current_user[0]}> is currently holding the hot potato. It will explode between <t:{earliest_time}:t> (<t:{earliest_time}:R>) and <t:{latest_time}:t> (<t:{latest_time}:R>).", ephemeral=False)
                     else:
-                        await interaction.response.send_message("I cannot give you the current status of the hot potato.", ephemeral=True)
+                        await command_error(interaction, "I cannot give you the current status of the hot potato.", report=False)
             except Exception as e:
-                await interaction.response.send_message(f"An error occurred while checking the hot potato: {e}", ephemeral=True)
-                reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-                await reporting_thread.send(f"Error with checking the hot potato: {e}")
+                await command_error(interaction, f"An error occurred while checking the hot potato: {e}")
 
         @self.tree.command(name="coinflip", description="Flip a coin")
         async def coinflip(interaction: discord.Interaction):
@@ -1399,7 +1423,7 @@ class MyClient(discord.Client):
                 result = "tails"
             else:
                 result = "its side!"
-            await interaction.response.send_message(f"The coin landed on {result}")
+            await command_result(interaction, f"The coin landed on {result}", ephemeral=False)
 
         @self.tree.command(name='detectlove', description='Do these two users love each other?')
         @discord.app_commands.describe(user1="The first user")
@@ -1413,7 +1437,7 @@ class MyClient(discord.Client):
                 text = f"<@{user1.id}> loves themselves {love_percentage}%!"
             else:
                 text = f"<@{user1.id}> and <@{user2.id}> love each other {love_percentage}%!"
-            await interaction.response.send_message(text, ephemeral=False)
+            await command_result(interaction, text, ephemeral=False)
 
         @self.tree.command(name="tarot", description="Draw a tarot card")
         async def tarot(interaction: discord.Interaction):
@@ -1422,7 +1446,7 @@ class MyClient(discord.Client):
             card = random.choice(list(cards.keys()))
             image_path = f"DailyTarot/{card}.webp"
             file = discord.File(fp=image_path, filename="tarot_card.webp")
-            await interaction.followup.send(file=file, content=f"You drew '{card}'.\n\n{cards[card]}")
+            await command_result(interaction, f"You drew '{card}'.\n\n{cards[card]}", file=file, report_to_user_type='followup')
 
         @self.tree.command(name="wikipedia", description="Get a random Wikipedia article")
         @discord.app_commands.describe(language="The language edition of Wikipedia to fetch the article from")
@@ -1433,7 +1457,7 @@ class MyClient(discord.Client):
                     language = "English"  # Default to English if no language is provided
                 language_code = WIKIPEDIA_LANGUAGES.get(language)
                 if not language_code:
-                    await interaction.response.send_message("Invalid language selected.", ephemeral=True)
+                    await command_error(interaction, f"Invalid language selected.", report=False)
                     return
 
                 response = requests.get(f"https://{language_code}.wikipedia.org/w/api.php?action=query&list=random&rnnamespace=0&rnlimit=1&format=json",headers={"User-Agent": "DailyDiscordBot/1.0 (https://github.com/AartvB/DailyDiscord)"})
@@ -1442,10 +1466,9 @@ class MyClient(discord.Client):
                 random_article = data['query']['random'][0]
                 title = random_article['title']
                 url = f"https://{language_code}.wikipedia.org/wiki/{title.replace(' ', '_')}"
-                await interaction.response.send_message(f"Here's a random {f'{language} ' if language else ''}Wikipedia article: {url}")
+                await command_result(interaction, f"Here's a random {f'{language} ' if language else ''}Wikipedia article: {url}", ephemeral=False)
             except Exception as e:
-                print(f"Error fetching Wikipedia article: {e}")
-                await interaction.response.send_message("Failed to fetch a random Wikipedia article. Please try again later.", ephemeral=True)
+                await command_error(interaction, f"An error occurred while fetching a random Wikipedia article: {e}")
 
         @self.tree.command(name="wanted", description="Create a wanted poster.")
         @discord.app_commands.describe(user="The user to create a wanted poster for.")
@@ -1455,15 +1478,15 @@ class MyClient(discord.Client):
             bounty = bounty.replace("\n", " ").strip()
             crime = crime.replace("\n", " ").strip()
             if len(bounty) > 15:
-                await interaction.response.send_message("The bounty text is too long. It can be no more than 15 characters.", ephemeral=True)
+                await command_error(interaction, "The bounty text is too long. It can be no more than 15 characters.", report=False)
                 return
             if len(crime) > 44:
-                await interaction.response.send_message("The crime text is too long. It can be no more than 60 characters.", ephemeral=True)
+                await command_error(interaction, "The crime text is too long. It can be no more than 60 characters.", report=False)
                 return
             cmap = TTFont("Helldorado-eVrp.ttf").getBestCmap()
             for char in set(crime + bounty):
                 if ord(char) not in cmap:
-                    await interaction.response.send_message(f"The character '{char}' is not supported by the font. Please use only supported characters.", ephemeral=True)
+                    await command_error(interaction, f"The character '{char}' is not supported by the font. Please use only supported characters.", report=False)
                     return
             def get_font(size, version='normal'):
                 if version == 'bounty':
@@ -1540,9 +1563,9 @@ class MyClient(discord.Client):
                 output.seek(0)
 
                 file = discord.File(output, filename="wanted_poster.png")
-                await interaction.followup.send(file=file, content=f"{user.mention} is wanted!")
+                await command_result(interaction, f"{user.mention} is wanted!", file=file, report_to_user_type='followup')
             except Exception as e:
-                await interaction.followup.send(f"An error occurred while creating the wanted poster: {str(e)}")
+                await command_error(interaction, f"An error occurred while creating the wanted poster: {e}", report_to_user_type='followup')
 
         @self.tree.command(name="mostlikely", description="Who is most likely to do something?")
         @discord.app_commands.describe(question="Who is the most likely to ...?")
@@ -1554,13 +1577,13 @@ class MyClient(discord.Client):
                 forbidden_user_ids = [user_id for (user_id,) in forbidden_users]
             members = [member for member in guild.members if not member.bot and member.id not in forbidden_user_ids]
             if not members:
-                await interaction.response.send_message("No members found in the server.")
+                await command_error(interaction, "No members found in the server.", report=False)
                 return
             random.seed(question.lower())
             selected_member = random.choice(members)
             random.seed()
             response_message = f"The most likely person to {question} is {selected_member.mention}."
-            await interaction.response.send_message(response_message)
+            await command_result(interaction, response_message, ephemeral=False)
 
         @self.tree.command(name="whattimeisit", description="What time is it?")
         async def whattimeisit(interaction: discord.Interaction):
@@ -1573,7 +1596,7 @@ class MyClient(discord.Client):
                     city = candidate
             country = pycountry.countries.lookup(city["countrycode"])
             current_time = datetime.now(ZoneInfo(city["timezone"]))
-            await interaction.followup.send(f"The current time in {city['name']}, {country.name} ({country.flag}) is {current_time.strftime('%H:%M:%S')}")
+            await command_result(interaction, f"The current time in {city['name']}, {country.name} ({country.flag}) is {current_time.strftime('%H:%M:%S')}", report_to_user_type='followup', ephemeral=False)
             del cities
             del cache
             del city
@@ -1600,7 +1623,7 @@ class MyClient(discord.Client):
                     embed.add_field(name=stat, value=f"{random.randint(0, 100)}%", inline=True)
 
             random.seed()
-            await interaction.response.send_message(embed=embed)
+            await command_result(interaction, embed=embed, ephemeral=False)
 
         @self.tree.command(name="cat", description="Give me a cat!")
         async def cat(interaction: discord.Interaction):
@@ -1609,31 +1632,30 @@ class MyClient(discord.Client):
                 response.raise_for_status()
                 data = response.json()
                 if not data:
-                    await interaction.response.send_message("No cat image found.", ephemeral=True)
+                    await command_error(interaction, "No cat image found.")
                     return
                 cat_image_url = data[0]["url"]
                 cat_fact = requests.get("https://catfact.ninja/fact").json().get("fact", "Here's a cat for you!")
                 embed = discord.Embed(color=discord.Color.blue(), description=cat_fact)
                 embed.set_image(url=cat_image_url)
-                await interaction.response.send_message(embed=embed)
+                await command_result(interaction, embed=embed, ephemeral=False)
             except requests.RequestException as e:
-                print(f"Error fetching cat image: {e}")
-                await interaction.response.send_message("Failed to fetch a cat image. Please try again later.", ephemeral=True)
+                await command_error(interaction, "Failed to fetch a cat image. Please try again later.")
 
         @self.tree.context_menu(name="Vibe check")
         async def vibecheck(interaction: discord.Interaction, message: discord.Message,):
             message_id = message.id
             vibe_score = (message_id % 101)
-            await interaction.response.send_message(f"The vibe score for [this]({message.jump_url}) message is: {vibe_score}%")
+            await command_result(interaction, f"The vibe score for [this]({message.jump_url}) message is: {vibe_score}%", ephemeral=False)
 
         @self.tree.command(name="scream", description="Scream!")
         @discord.app_commands.describe(message="The message to scream")
         async def scream(interaction: discord.Interaction, message: str):
             result = f"**{re.sub(r'\*\*(.*?)\*\*', r'\1', message).upper()}**"
             if len(result) > 2000:
-                await interaction.response.send_message("Message is too long.", ephemeral=True)
+                await command_error(interaction, "Message is too long.", report=False)
                 return
-            await interaction.response.send_message(result, ephemeral=False)
+            await command_result(interaction, result, ephemeral=False)
 
         @self.tree.command(name="fact", description="Give me a useless fact!")
         async def fact(interaction: discord.Interaction):
@@ -1642,12 +1664,75 @@ class MyClient(discord.Client):
                 response.raise_for_status()
                 data = response.json()
                 if not data:
-                    await interaction.response.send_message("No useless fact found.", ephemeral=True)
+                    await command_error(interaction, "No useless fact found.")
                     return
-                await interaction.response.send_message(data["text"])
+                await command_result(interaction, data["text"], ephemeral=False)
             except requests.RequestException as e:
-                print(f"Error fetching useless fact: {e}")
-                await interaction.response.send_message("Failed to fetch a useless fact. Please try again later.", ephemeral=True)
+                await command_error(interaction, "Failed to fetch a useless fact. Please try again later.")
+
+        @self.tree.command(name="achievementdescriptions", description="What does this achievement mean?")
+        @discord.app_commands.describe(name="The name of the achievement you want to know about.")
+        @discord.app_commands.autocomplete(name=achievement_descriptions_autocomplete)
+        async def achievementdescriptions(interaction: discord.Interaction, name: str):
+            user_id = interaction.user.id
+            has_achievement = await AM.has_achievement(user_id, name)
+            description = AM.achievements.get(name)
+            if name not in await AM.get_all_found_achievements() or not description:
+                await command_error(interaction, f"No description found for achievement: {name}.")
+                return
+
+            n_people_with_achievement = await AM.count_users_with_achievement(name)
+            total_users = len([member for member in interaction.guild.members if not member.bot])
+            if not has_achievement:
+                await command_result(interaction, f"You don't have the achievement named {name}, so you can't see its description. {n_people_with_achievement} out of {total_users} users have this achievement.")
+                return
+
+            await command_result(interaction, f"**{name}**: {description}\n\n{n_people_with_achievement} out of {total_users} users have this achievement.", report=True)
+
+        @self.tree.command(name="myachievements", description="Check your achievements.")
+        @discord.app_commands.describe(user="The user to check achievements for")
+        async def myachievements(interaction: discord.Interaction, user: discord.User = None):
+            if user is None:
+                user = interaction.user
+            if user.bot:
+                await command_error(interaction, "Bots don't have achievements.", report=False)
+                return
+            user_id = user.id
+            achievements = await AM.get_user_achievements(user_id)
+            if not achievements:
+                result = f"You don't have any achievements yet." if user_id == interaction.user.id else f"<@{user_id}> doesn't have any achievements yet."
+                await command_error(interaction, result, report=False)
+                return
+            achievement_list = "\n".join([f"- {achievement} ({await AM.count_users_with_achievement(achievement)} user{'' if await AM.count_users_with_achievement(achievement) == 1 else 's'})" for achievement in achievements])
+            total_number_of_achievements = await AM.get_number_of_achievements()
+            result = f"You have {len(achievements)}/{total_number_of_achievements} achievements:\n{achievement_list}" if user_id == interaction.user.id else f"<@{user_id}> has {len(achievements)}/{total_number_of_achievements} achievements:\n{achievement_list}"
+            await command_result(interaction, result)
+
+        @self.tree.command(name="achievementleaderboard", description="Check the achievement leaderboard.")
+        @discord.app_commands.describe(leaderboard_subject="Do you want to list the achievements or the users? (default: users)")
+        @discord.app_commands.choices(leaderboard_subject=[
+            discord.app_commands.Choice(name="achievements", value="achievements"),
+            discord.app_commands.Choice(name="users", value="users"),
+        ])
+        async def achievementleaderboard(interaction: discord.Interaction, leaderboard_subject: str = "users"):
+            if leaderboard_subject == "achievements":
+                achievements = await AM.get_all_found_achievements()
+                counts = {achievement: await AM.count_users_with_achievement(achievement) for achievement in achievements}
+                achievements.sort(key=lambda x: counts[x], reverse=True)
+                if not achievements:
+                    await command_error(interaction, "No achievements found.", report=False)
+                    return
+                achievement_list = "\n".join([f"- {achievement} ({await AM.count_users_with_achievement(achievement)} user{'' if await AM.count_users_with_achievement(achievement) == 1 else 's'})" for achievement in achievements])
+                await command_result(interaction, f"{len(achievements)} achievements found, {await AM.get_number_of_achievements_not_found()} not found.\nTop achievements:\n{achievement_list}", ephemeral=False)
+            else:
+                users = await AM.get_users_with_achievements()
+                counts = {user: len(await AM.get_user_achievements(user)) for user in users}
+                users.sort(key=lambda x: counts[x], reverse=True)
+                if not users:
+                    await command_error(interaction, "No users found.", report=False)
+                    return
+                user_list = "\n".join([f"- {(await client.fetch_user(user)).mention} ({len(await AM.get_user_achievements(user))} achievement{'' if len(await AM.get_user_achievements(user)) == 1 else 's'})" for user in users])
+                await command_result(interaction, f"Top users:\n{user_list}", ephemeral=False, allowed_mentions=discord.AllowedMentions(users=False))
 
 async def background_task(client):
     await client.wait_until_ready()
@@ -1684,7 +1769,7 @@ async def background_task(client):
                             thread = await client.fetch_channel(NEW_POST_CHANNEL_ID)
                             await thread.send(message)
         except Exception as e:
-            print(f"Error in background_task: {e}")
+            await task_error('New post link task', str(e))
         await asyncio.sleep(60)
 
 async def process_txt_files(client):
@@ -1704,7 +1789,7 @@ async def process_txt_files(client):
                         await thread.send(chunk)
                     os.remove(filename)
         except Exception as e:
-            print(f"Error processing bot_domain_message file: {e}")
+            await task_error('Process domain message task', str(e))
         await asyncio.sleep(10)
 
 async def schedule_rugby_matches(client):
@@ -1760,7 +1845,7 @@ async def schedule_rugby_matches(client):
                                     dg_conn.commit()
                 del dr
         except Exception as e:
-            print(f"Error in schedule_rugby_matches: {e}")
+            await task_error('Schedule rugby matches task', str(e))
         await asyncio.sleep(60)
 
 async def graceful_restart(client):
@@ -1788,7 +1873,7 @@ async def check_memory_status(client):
                     await graceful_restart(client)
                     return
         except Exception as e:
-            print(f"Error checking memory status: {e}")
+            await task_error('Check memory status task', str(e))
         await asyncio.sleep(300)
 
 async def activate_rugby_report(client):
@@ -1807,9 +1892,7 @@ async def activate_rugby_report(client):
                     conn.commit()
                 del dr
         except Exception as e:
-            print(f"Error processing rugby report: {e}")
-            thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-            await thread.send(f"Error processing rugby report: {e}")
+            await task_error('Process rugby report task', str(e))
         await asyncio.sleep(1)
 
 async def send_rugby_message(client):
@@ -1864,7 +1947,7 @@ async def send_rugby_message(client):
                         conn.commit()
 
         except Exception as e:
-            print(f"Error sending rugby messages: {e}")
+            await task_error('Send rugby message task', str(e))
         await asyncio.sleep(1)
 
 async def send_daily_date_message(client):
@@ -1899,7 +1982,7 @@ async def send_daily_date_message(client):
                                     conn.commit()
                                     break
         except Exception as e:
-            print(f"Error sending daily date message: {e}")
+            await task_error('Send daily date message task', str(e))
         await asyncio.sleep(60)
 
 async def send_latest_xkcd(client):
@@ -1929,9 +2012,8 @@ async def send_latest_xkcd(client):
                         conn.commit()
                         thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
                         await thread.send(f"The latest posted XKCD comic was {latest_posted_comic_number}. I found a new one, which is comic number {latest_comic_number}. I have posted it.")
-
         except Exception as e:
-            print(f"Error sending latest xkcd comic: {e}")
+            await task_error('Send latest xkcd comic task', str(e))
         await asyncio.sleep(60)
         
 async def hot_potato(client):
@@ -2008,9 +2090,7 @@ async def hot_potato(client):
                         cursor.execute("INSERT INTO hot_potato_parameters (parameter, value) VALUES ('latest_time', ?)", (late_time,))
                         conn.commit()
         except Exception as e:
-            print(f"Error with hot potato: {e}")
-            reporting_thread = await client.fetch_channel(REPORT_ACTIONS_CHANNEL_ID)
-            await reporting_thread.send(f"Error with hot potato: {e}")
+            await task_error('Hot potato task', str(e))
         await asyncio.sleep(60)
 
 async def start_guess_sequence(client):
@@ -2050,16 +2130,33 @@ async def start_guess_sequence(client):
                         cursor.execute("INSERT INTO number_guess_parameters (parameter, value) VALUES ('message_id', ?)", (message.id,))
                         conn.commit()
         except Exception as e:
-            print(f"Error starting guess sequence: {e}")
+            await task_error('Start guess sequence task', str(e))
         await asyncio.sleep(60)
+
+async def background_achievement_task(client):
+    await client.wait_until_ready()
+    while not client.is_closed():
+        try:
+            await AM.passive_achievement_check(UTC_TZ)
+        except Exception as e:
+            if str(e) == "name 'AM' is not defined":
+                print("AchievementManager is not defined yet. Skipping this iteration.")
+            else:
+                await task_error("background_achievement_task", str(e))
+        await asyncio.sleep(3600)  # Check every hour
 
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
+intents.reactions = True
 client = MyClient(intents=intents)
 
 @client.event
 async def on_ready():
+    global AM
+    AM = AchievementManager(client)
+    await AM.initialize()
+
     setup_database()
     print(f'Logged in as {client.user} (ID: {client.user.id})')
 
@@ -2093,8 +2190,8 @@ async def on_ready():
 
     print("Registered slash commands:")
     commands = await client.tree.fetch_commands()
-    for cmd in commands:
-        print(f"- </{cmd.name}:{cmd.id}>: {cmd.description}")
+#    for cmd in commands:
+#        print(f"- </{cmd.name}:{cmd.id}>: {cmd.description}")
     print("These were all of the registered slash commands.")
 
     thread = await client.fetch_channel(REPORT_STATUS_CHANNEL_ID)
@@ -2124,6 +2221,13 @@ async def on_message(message):
                 await message.add_reaction("🥔")
                 cursor.execute("INSERT INTO potato_reactions (message_id) VALUES (?)", (message.id,))
             conn.commit()
+    if not message.author.bot and message.guild and message.guild.id == DAILY_GAMES_ID:
+        await AM.on_message(message)
+
+@client.event
+async def on_thread_create(thread):
+    if not thread.owner.bot and thread.guild and thread.guild.id == DAILY_GAMES_ID:
+        await AM.on_thread_create(thread)
 
 @client.event
 async def on_raw_message_delete(payload):
@@ -2180,5 +2284,10 @@ async def on_raw_message_edit(payload):
                         await new_message.reply(f"<@{author_id}> is trying to cheat! They edited this message but the original content was not cached.")
                     except discord.NotFound:
                         await new_message.channel.send(f"<@{author_id}> is trying to cheat! They edited a message but the original content was not cached. The new content is '{new_message.content}'")
+
+@client.event
+async def on_raw_reaction_add(payload):
+    if not payload.member.bot and payload.guild_id and payload.guild_id == DAILY_GAMES_ID:
+        await AM.on_raw_reaction_add(payload)
 
 client.run(TOKEN)
