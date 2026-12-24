@@ -1018,7 +1018,7 @@ class MyClient(discord.Client):
                 return
             channel = interaction.channel
             await channel.send(message)
-            await command_result(interaction, "Message sent as the bot.", report=True)
+            await command_result(interaction, "Message sent as the bot.")
 
         @self.tree.command(name="detectad", description="Let me know when you found a reddit post containing an advertisement")
         @discord.app_commands.describe(post_link="The link to the reddit post containing the advertisement")
