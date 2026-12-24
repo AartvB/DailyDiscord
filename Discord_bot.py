@@ -869,6 +869,7 @@ class MyClient(discord.Client):
                             img = Image.open('easter_eggs/' + easter_eggs[easter_egg]['image']).convert("RGB")
                             img = img.resize(easter_eggs[easter_egg]['resize']['love' if love else 'hate'], Image.LANCZOS)
                             frame.paste(img, easter_eggs[easter_egg]['position']['love' if love else 'hate'])
+                            break
 
                     frames.append(frame.convert("P", palette=Image.Palette.ADAPTIVE))
                     durations.append(gif.info.get("duration", 100))
@@ -1623,7 +1624,7 @@ class MyClient(discord.Client):
                     embed.add_field(name=stat, value=f"{random.randint(0, 100)}%", inline=True)
 
             random.seed()
-            await command_result(interaction, embed=embed, ephemeral=False)
+            await command_result(interaction, "", embed=embed, ephemeral=False)
 
         @self.tree.command(name="cat", description="Give me a cat!")
         async def cat(interaction: discord.Interaction):
@@ -1638,7 +1639,7 @@ class MyClient(discord.Client):
                 cat_fact = requests.get("https://catfact.ninja/fact").json().get("fact", "Here's a cat for you!")
                 embed = discord.Embed(color=discord.Color.blue(), description=cat_fact)
                 embed.set_image(url=cat_image_url)
-                await command_result(interaction, embed=embed, ephemeral=False)
+                await command_result(interaction, cat_fact, embed=embed, ephemeral=False)
             except requests.RequestException as e:
                 await command_error(interaction, "Failed to fetch a cat image. Please try again later.")
 
@@ -1674,20 +1675,21 @@ class MyClient(discord.Client):
         @discord.app_commands.describe(name="The name of the achievement you want to know about.")
         @discord.app_commands.autocomplete(name=achievement_descriptions_autocomplete)
         async def achievementdescriptions(interaction: discord.Interaction, name: str):
+            await interaction.response.defer(ephemeral=True)
             user_id = interaction.user.id
             has_achievement = await AM.has_achievement(user_id, name)
             description = AM.achievements.get(name)
             if name not in await AM.get_all_found_achievements() or not description:
-                await command_error(interaction, f"No description found for achievement: {name}.")
+                await command_error(interaction, f"No description found for achievement: {name}.", report_to_user_type='followup')
                 return
 
             n_people_with_achievement = await AM.count_users_with_achievement(name)
             total_users = len([member for member in interaction.guild.members if not member.bot])
             if not has_achievement:
-                await command_result(interaction, f"You don't have the achievement named {name}, so you can't see its description. {n_people_with_achievement} out of {total_users} users have this achievement.")
+                await command_result(interaction, f"You don't have the achievement named {name}, so you can't see its description. {n_people_with_achievement} out of {total_users} users have this achievement.", report_to_user_type='followup')
                 return
 
-            await command_result(interaction, f"**{name}**: {description}\n\n{n_people_with_achievement} out of {total_users} users have this achievement.", report=True)
+            await command_result(interaction, f"**{name}**: {description}\n\n{n_people_with_achievement} out of {total_users} users have this achievement.", report=True, report_to_user_type='followup')
 
         @self.tree.command(name="myachievements", description="Check your achievements.")
         @discord.app_commands.describe(user="The user to check achievements for")
@@ -1715,24 +1717,25 @@ class MyClient(discord.Client):
             discord.app_commands.Choice(name="users", value="users"),
         ])
         async def achievementleaderboard(interaction: discord.Interaction, leaderboard_subject: str = "users"):
+            await interaction.response.defer()
             if leaderboard_subject == "achievements":
                 achievements = await AM.get_all_found_achievements()
                 counts = {achievement: await AM.count_users_with_achievement(achievement) for achievement in achievements}
                 achievements.sort(key=lambda x: counts[x], reverse=True)
                 if not achievements:
-                    await command_error(interaction, "No achievements found.", report=False)
+                    await command_error(interaction, "No achievements found.", report=False, report_to_user_type='followup')
                     return
                 achievement_list = "\n".join([f"- {achievement} ({await AM.count_users_with_achievement(achievement)} user{'' if await AM.count_users_with_achievement(achievement) == 1 else 's'})" for achievement in achievements])
-                await command_result(interaction, f"{len(achievements)} achievements found, {await AM.get_number_of_achievements_not_found()} not found.\nTop achievements:\n{achievement_list}", ephemeral=False)
+                await command_result(interaction, f"{len(achievements)} achievements found, {await AM.get_number_of_achievements_not_found()} not found.\nTop achievements:\n{achievement_list}", ephemeral=False, report_to_user_type='followup')
             else:
                 users = await AM.get_users_with_achievements()
                 counts = {user: len(await AM.get_user_achievements(user)) for user in users}
                 users.sort(key=lambda x: counts[x], reverse=True)
                 if not users:
-                    await command_error(interaction, "No users found.", report=False)
+                    await command_error(interaction, "No users found.", report=False, report_to_user_type='followup')
                     return
                 user_list = "\n".join([f"- {(await client.fetch_user(user)).mention} ({len(await AM.get_user_achievements(user))} achievement{'' if len(await AM.get_user_achievements(user)) == 1 else 's'})" for user in users])
-                await command_result(interaction, f"Top users:\n{user_list}", ephemeral=False, allowed_mentions=discord.AllowedMentions(users=False))
+                await command_result(interaction, f"Top users:\n{user_list}", ephemeral=False, allowed_mentions=discord.AllowedMentions(users=False), report_to_user_type='followup')
 
 async def background_task(client):
     await client.wait_until_ready()
